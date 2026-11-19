@@ -72,10 +72,22 @@ $ sellat-verify <file> <proof.json> --offline    # math only, no network, no dat
 $ sellat-verify <file> <proof.json> --rpc=<url>  # use your own JSON-RPC node
 ```
 
-Exit code `0` means every check passed. Only the on-chain check proves a
-date, the block's time as the chain states it; `--offline` says so and states
-none. By default the on-chain check uses
-public RPC endpoints; pass `--rpc=` to use a node you control, so the
+| Exit code | Meaning |
+| --- | --- |
+| `0` | Verified (or, with `--offline`, consistent: no date proven) |
+| `1` | Verification failed: the file, the proof or the chain disagree |
+| `2` | Wrong usage |
+| `3` | Not verified: no node could be reached to read the chain. The file and the proof's math were checked; no date is proven. Retry, or pass `--rpc=` |
+
+Only the on-chain check proves a date, the block's time as the chain states
+it; `--offline` says so and states none.
+
+By default the on-chain check asks a short list of public RPC nodes per chain
+(`DEFAULT_RPCS`), one after another until one answers. Public nodes refuse,
+rate-limit or time out now and then; since 0.3.0 that moves the check to the
+next node, and when none answers the result is exit code `3`, never
+`VERIFICATION FAILED`. The line of a confirmed anchor names the node that
+confirmed it. Pass `--rpc=` to ask only a node you control, so the
 verification trusts nothing chosen by anyone else.
 
 As a library:
@@ -89,6 +101,11 @@ anchoring block. Never present the proof's own `block_timestamp` as proven:
 a `proof.json` is plain text, and since 0.2.0 a proof whose
 `block_timestamp` differs from the block's time fails the on-chain check.
 `verifyProofOffline` proves no date at all.
+
+`checkAnchorOnChain(anchor, { rpcUrl })` asks only that node; `{ rpcUrls }`
+gives your own list; with neither it uses `DEFAULT_RPCS[anchor.chain_id]`.
+A result with `unreachable: true` means no node could answer: nothing was
+proven either way, and it must not be shown as a failed verification.
 
 ### Verify in CI
 
@@ -104,7 +121,9 @@ its own artifacts verify before shipping them:
     # rpc: https://…         # or pin the check to a node you control
 ```
 
-The job fails if the proof does not verify. Pair it with
+The job fails if the proof does not verify, and also (exit code `3`) when no
+node could be reached to read the chain: a pipeline should not ship on an
+unproven date. Pin `rpc:` to a node you control to make that rarer. Pair it with
 [`sellat-cli`](https://github.com/skanthemore/sellat-cli) to stamp the
 artifact in the same pipeline.
 

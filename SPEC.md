@@ -85,6 +85,13 @@ SELLAT's own record time and is intentionally weaker evidence.
 Steps 1–4 are offline and prove no date. Steps 5–6 need any JSON-RPC endpoint or block explorer —
 the verifier never contacts SELLAT.
 
+A node that cannot answer (it refuses, times out, returns a JSON-RPC error or
+does not serve the block) has said nothing about the chain. A verifier should
+ask another node; when none answers, the outcome is *not verified*, which is
+distinct from *failed*: a failure needs a node that answered and disagreed
+(a different payload, block or time), or no reachable node that knows the
+transaction.
+
 ## 6. What this format does NOT claim
 
 A proof demonstrates **existence and integrity at a point in time** — not
