@@ -107,6 +107,42 @@ gives your own list; with neither it uses `DEFAULT_RPCS[anchor.chain_id]`.
 A result with `unreachable: true` means no node could answer: nothing was
 proven either way, and it must not be shown as a failed verification.
 
+### A Sellat Trace: a chain of records
+
+A trace is a job recorded step by step, where each record carries the SHA-256
+of the one before it, in the format of the IETF Internet-Draft
+[Agent Audit Trail](https://datatracker.ietf.org/doc/draft-sharif-agent-audit-trail/)
+(-09): no record can be changed, removed or reordered without the chain
+showing it, and a close record commits to all of them.
+
+```console
+$ sellat-verify trace trace.json --fetch          # the chain, then the last record's date
+$ sellat-verify trace trace.json --fetch --all    # date every record
+$ sellat-verify trace trace.json --proofs=./proofs
+$ sellat-verify trace trace.jsonl --offline       # the chain only, no date
+```
+
+`trace.json` is what a shared link downloads; a record its owner hid there
+comes as its position and hash, and the chain is checked through it. Every
+hash is recomputed here over RFC 8785 bytes. The date is the anchoring block's
+time of the **last** record's own proof, read from the chain: since every
+record names the one before it, no record can be later than it. `--fetch`
+only downloads the proofs (`https://sellat.app/api/v2/proof/<id>.json`); each
+is believed because it matches its record and the chain, not because of where
+it came from.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | Verified: chain intact and closed, and dated (or, with `--offline`, consistent) |
+| `1` | Verification failed: the chain, a record and its proof, or a proof and the chain disagree |
+| `2` | Wrong usage |
+| `3` | Not verified: no node could be reached to read the date |
+| `4` | Intact, but not a full answer: the trace is not closed, or no proof was given to date it |
+
+What it does not show: that what the records say is true, or that the agent
+recorded everything it did. It shows what was recorded, in that order, and
+that none of it changed.
+
 ### Verify in CI
 
 This repository is also a composite GitHub Action, so a pipeline can prove

@@ -123,3 +123,32 @@ no SELLAT involvement. `state: "submitted"` means the calendars accepted the
 digest and the Bitcoin attestation is still maturing; `"upgraded"` means the
 file already contains a Bitcoin block header attestation at
 `bitcoin_block_height`.
+
+## 8. Traces (`sellat-trace-export/1`)
+
+A trace is a chain of records, each the JSON object of the IETF
+Internet-Draft `draft-sharif-agent-audit-trail-09` (§3.1), hashed over its
+RFC 8785 (JCS) bytes. Record N carries `prev_hash` = that hash of record N-1;
+the first record (`lifecycle` / `session_start`) has none; a close record
+(`lifecycle` / `session_end`) carries `session_hash`, the SHA-256 of every
+record hash before it as raw 32-byte digests, in order. Each record is
+anchored by its own `sellat-proof/2` artifact whose `content.hash` is the
+record's hash.
+
+A shared link exports a trace as:
+
+```json
+{ "format": "sellat-trace-export/1",
+  "record_format": "draft-sharif-agent-audit-trail-09",
+  "trace_id": "…", "name": "…", "state": "open|closed",
+  "entries": [ { "record": { … }, "proof_id": "…" },
+               { "withheld": { "sequence_number": 2, "record_sha256": "…" }, "proof_id": "…" } ] }
+```
+
+A `withheld` entry is a record its owner hid from the link: its position and
+hash only. Verification (`sellat-verify trace`) follows the draft's §6.3,
+steps 1, 2, 4, 5, 6, 9a and 10, counting a withheld entry's hash in the chain
+and in `session_hash`. A trace whose last entry is not a close record is
+reported open: the chain cannot show that no record was removed from its end.
+The trace's date is the anchoring block's time of its last record's proof.
+

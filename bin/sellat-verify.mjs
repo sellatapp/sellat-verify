@@ -5,12 +5,19 @@ import { createHash } from 'node:crypto';
 import { verifyProofOffline, checkAnchorOnChain } from '../src/verify.mjs';
 
 const args = process.argv.slice(2);
+
+// `sellat-verify trace <file>`: a chain of records instead of one file (bin/trace.mjs).
+if (args[0] === 'trace') {
+  const { runTrace } = await import('./trace.mjs');
+  process.exit(await runTrace(args.slice(1)));
+}
 const flags = new Set(args.filter((a) => a.startsWith('--') && !a.includes('=')));
 const rpcArg = args.find((a) => a.startsWith('--rpc='))?.slice(6);
 const positional = args.filter((a) => !a.startsWith('--'));
 
 if (positional.length !== 2 || flags.has('--help')) {
   console.log(`Usage: sellat-verify <file> <proof.json> [--offline] [--rpc=<url>]
+       sellat-verify trace <trace.json> [--fetch | --proofs=<dir>] [--all] [--offline]   (see: sellat-verify trace --help)
 
 Verifies a sellat-proof/2 artifact against a file, then (unless --offline)
 asks public JSON-RPC nodes, one after another until one answers, whether the
