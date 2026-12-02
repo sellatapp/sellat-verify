@@ -23,6 +23,8 @@ const proofId = (index) => `00000000-0000-4000-8000-00000000000${index}`;
 /** tx hash → { payload, blockNumber, time (unix seconds) }. */
 const chain = new Map();
 let nextBlock = 1000;
+/** What the mock node says it serves; null answers nothing, like a node without eth_chainId. */
+let servedChainId = null;
 let node;
 let rpc;
 
@@ -33,7 +35,9 @@ before(async () => {
     request.on('end', () => {
       const { method, params } = JSON.parse(body);
       let result = null;
-      if (method === 'eth_getTransactionByHash') {
+      if (method === 'eth_chainId') {
+        result = servedChainId;
+      } else if (method === 'eth_getTransactionByHash') {
         const tx = chain.get(params[0]);
         result = tx ? { hash: params[0], input: `0x${Buffer.from(tx.payload, 'utf8').toString('hex')}`, blockNumber: `0x${tx.blockNumber.toString(16)}` } : null;
       } else if (method === 'eth_getBlockByNumber') {
@@ -279,7 +283,7 @@ test('src/trace.mjs is the same file in sellat-cli and sellat-verify', async () 
   const { createHash } = await import('node:crypto');
   const { readFileSync } = await import('node:fs');
   const source = readFileSync(new URL('../src/trace.mjs', import.meta.url));
-  assert.equal(createHash('sha256').update(source).digest('hex'), '8bf25adcbbfa42f1d41b415d7c13bfd21d03614b5cd56d4535952699e10391e2');
+  assert.equal(createHash('sha256').update(source).digest('hex'), 'ead41d737701961f224c19c0e36309324b8485797917ad8216200c870e171a2e');
 });
 
 // --- Second independent review (2026-12-02) -------------------------------------
@@ -363,5 +367,34 @@ test('text outside every hash is refused: a record\'s batch member, an unknown k
   const withKey = visible(list);
   withKey[1] = { ...withKey[1], note: 'approved' };
   assert.deepEqual(verifyEntries(withKey).firstBroken, { index: 1, problem: 'shape' });
+});
+
+test('a node given with --rpc that serves another chain dates nothing; a malformed proof fails without a crash', async () => {
+  const dir = scratch();
+  const list = records();
+  const file = write(dir, visible(list), { 4: anchoredProof(proofId(4), recordHash(list[4]), '2026-12-02T08:05:00.000Z') });
+  servedChainId = '0x13882';
+  try {
+    const out = await run(file, `--proofs=${path.join(dir, 'proofs')}`, `--rpc=${rpc}`);
+    assert.equal(out.status, 3, out.stdout);
+    assert.match(out.stdout, /serves chain 80002, this anchor is on chain 137/);
+  } finally {
+    servedChainId = null;
+  }
+
+  const broken = scratch();
+  const proof = anchoredProof(proofId(4), recordHash(list[4]), '2026-12-02T08:05:00.000Z');
+  proof.merkle.path = [null];
+  const brokenFile = write(broken, visible(list), { 4: proof });
+  const out = await run(brokenFile, `--proofs=${path.join(broken, 'proofs')}`, `--rpc=${rpc}`);
+  assert.equal(out.status, 1, out.stdout);
+  assert.doesNotMatch(out.stdout, /at .*\.mjs:\d+/);
+});
+
+test('a close record that counts the wrong number of records is refused', () => {
+  const list = records();
+  const close = { ...list[4], action_detail: { ...list[4].action_detail, record_count: 999 } };
+  const entries = [...list.slice(0, 4), close].map((record) => ({ record }));
+  assert.deepEqual(verifyEntries(entries).firstBroken, { index: 4, problem: 'close' });
 });
 

@@ -200,7 +200,14 @@ export function verifyEntries(entries) {
       return broken(index, 'shape');
     }
     if (event(record) === 'session_end') {
-      if (record.record_phase !== 'post_execution' || record.action_detail.session_hash !== sessionHash(hashes)) return broken(index, 'close');
+      // §8.3: it commits to every hash before it, and counts every record of the session, itself included.
+      if (
+        record.record_phase !== 'post_execution' ||
+        record.action_detail.session_hash !== sessionHash(hashes) ||
+        record.action_detail.record_count !== index + 1
+      ) {
+        return broken(index, 'close');
+      }
       closedAt = index;
     }
     hashes.push(hash);

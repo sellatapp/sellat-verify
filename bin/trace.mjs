@@ -124,12 +124,55 @@ async function loadProof(proofId, options) {
  * the date is the earliest confirmed one.
  */
 async function dateRecord(hash, proof, options) {
+  try {
+    return await dateRecordUnsafe(hash, proof, options);
+  } catch (error) {
+    // A malformed proof is a failed check, never a crash (second review, R14).
+    return { state: 'failed', detail: `the proof is malformed: ${plain(error instanceof Error ? error.message : error)}` };
+  }
+}
+
+/** The chain id a node given with --rpc says it serves, asked once. */
+let rpcChainId;
+async function chainIdOf(url) {
+  if (rpcChainId === undefined) {
+    rpcChainId = null;
+    try {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'eth_chainId', params: [] }),
+        signal: AbortSignal.timeout(15_000),
+      });
+      const { result } = await response.json();
+      rpcChainId = typeof result === 'string' && /^0x[0-9a-f]+$/i.test(result) ? Number.parseInt(result, 16) : null;
+    } catch {
+      rpcChainId = null;
+    }
+  }
+  return rpcChainId;
+}
+
+async function dateRecordUnsafe(hash, proof, options) {
   const offline = verifyProofOffline(proof, hash);
   const bad = offline.checks.find((check) => !check.ok);
   if (bad) return { state: 'failed', detail: `${plain(bad.name)}: ${plain(bad.detail)}` };
   const confirmed = [];
   let unreachable = 0;
+  let otherChain = null;
   for (const anchor of proof.anchors ?? []) {
+    // A node given with --rpc is asked which chain it serves: its answer about another chain's
+    // transaction proves nothing, and the network a date is printed under is the node's, not
+    // what the proof claims (second review, R14).
+    if (options.rpc) {
+      const served = await chainIdOf(options.rpc);
+      // A node that does not say (no eth_chainId) is taken at its word, as before.
+      if (served !== null && served !== Number(anchor.chain_id)) {
+        unreachable += 1;
+        otherChain = `the node given with --rpc serves chain ${served}, this anchor is on chain ${plain(anchor.chain_id)}`;
+        continue;
+      }
+    }
     let result;
     try {
       result = await checkAnchorOnChain(anchor, options.rpc ? { rpcUrl: options.rpc } : {});
@@ -147,7 +190,7 @@ async function dateRecord(hash, proof, options) {
     }
   }
   if (!confirmed.length) {
-    return unreachable ? { state: 'unreachable' } : { state: 'failed', detail: 'the proof has no anchor that could be checked on a chain' };
+    return unreachable ? { state: 'unreachable', detail: otherChain } : { state: 'failed', detail: 'the proof has no anchor that could be checked on a chain' };
   }
   // The earliest date on a network whose date is evidence; a test network's only when there is no other.
   confirmed.sort((a, b) => (isMainnet(b.chainId) - isMainnet(a.chainId)) || (a.time < b.time ? -1 : 1));
@@ -233,7 +276,7 @@ export async function runTrace(args) {
       console.log(` ✗ ${label} ${result.detail}`);
     } else if (result.state === 'unreachable') {
       unreachable += 1;
-      console.log(` ? ${label} no node could be reached to read the chain`);
+      console.log(` ? ${label} ${result.detail ?? 'no node could be reached to read the chain'}`);
     } else {
       dated.set(index, result);
       console.log(` ✓ ${label} existed no later than ${plain(result.time)} · ${network(result.chainId)} · tx ${plain(result.tx)}`);
