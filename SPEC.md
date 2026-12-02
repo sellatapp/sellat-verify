@@ -142,12 +142,14 @@ A shared link exports a trace as:
   "record_format": "draft-sharif-agent-audit-trail-09",
   "trace_id": "…", "name": "…", "state": "open|closed",
   "entries": [ { "record": { … }, "proof_id": "…" },
-               { "withheld": { "sequence_number": 2, "record_sha256": "…" }, "proof_id": "…" } ] }
+               { "withheld": { "sequence_number": 2, "record_sha256": "…" } } ] }
 ```
 
 A `withheld` entry is a record its owner hid from the link: its position and
 hash only, without a proof id. An entry is a record or a withheld hash, never
-both. Every record carries a random `nonce` (32 hex characters), so the hash
+both, and holds no key but `record`, `withheld` and `proof_id`; a record
+carries no detached `batch` member (§6.1 leaves it out of the hash, so it
+would be text no hash covers). Every record carries a random `nonce` (32 hex characters), so the hash
 of a withheld record cannot be confirmed by guessing its content.
 
 Verification (`sellat-verify trace`) follows the draft's §6.3, steps 1, 2, 4,
@@ -161,5 +163,16 @@ an open one — and it reaches as far as the chain binds: a closed trace whole
 (the close record commits to every hash); an open one back to its last
 withheld entry and no further, because what a withheld record follows cannot
 be checked. A withheld entry after the last visible record of an open trace
-is tied to nothing.
+is tied to nothing, and a withheld entry is never dated on its own.
+
+Stated times. A record's `timestamp` is the recorder's clock; its block's
+time is evidence. A dated record that states a time more than five minutes
+after its own block fails. One anchored more than fifteen minutes after the
+time it states is reported, not failed: the gap depends on how often the
+recorder anchors.
+
+Networks. A date is evidence only from Polygon (137) or Ethereum (1)
+mainnet. When a proof has anchors on several networks, the earliest such
+date is used; a test network's only when there is no other, and then the
+trace is not verified.
 

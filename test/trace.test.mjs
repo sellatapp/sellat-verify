@@ -279,6 +279,89 @@ test('src/trace.mjs is the same file in sellat-cli and sellat-verify', async () 
   const { createHash } = await import('node:crypto');
   const { readFileSync } = await import('node:fs');
   const source = readFileSync(new URL('../src/trace.mjs', import.meta.url));
-  assert.equal(createHash('sha256').update(source).digest('hex'), '246f841938142199bfbca585b2b4409afd194f7e92ebe08ccf3af819ed932b04');
+  assert.equal(createHash('sha256').update(source).digest('hex'), '8bf25adcbbfa42f1d41b415d7c13bfd21d03614b5cd56d4535952699e10391e2');
+});
+
+// --- Second independent review (2026-12-02) -------------------------------------
+
+const allDated = (dir, list, time = (index) => `2026-12-02T08:0${index}:30.000Z`, chainId = () => 137) => {
+  for (let index = 0; index < list.length; index += 1) {
+    const proof = anchoredProof(proofId(index), recordHash(list[index]), time(index), { chainId: chainId(index) });
+    writeFileSync(path.join(dir, 'proofs', `${proof.proof_id}.json`), JSON.stringify(proof));
+  }
+};
+
+test('--all counts a visible record without a proof id as not dated, never skips it', async () => {
+  const dir = scratch();
+  const list = records();
+  const entries = visible(list).map((entry, index) => (index < 4 ? { record: entry.record } : entry));
+  const file = write(dir, entries);
+  allDated(dir, list);
+  const out = await run(file, `--proofs=${path.join(dir, 'proofs')}`, `--rpc=${rpc}`, '--all');
+  assert.equal(out.status, 4, out.stdout);
+  assert.equal((out.stdout.match(/no proof id in this file/g) ?? []).length, 4);
+});
+
+test('--all with one record dated on a test network is not VERIFIED', async () => {
+  const dir = scratch();
+  const list = records();
+  const file = write(dir, visible(list));
+  allDated(dir, list, undefined, (index) => (index === 1 ? 80002 : 137));
+  const out = await run(file, `--proofs=${path.join(dir, 'proofs')}`, `--rpc=${rpc}`, '--all');
+  assert.equal(out.status, 4, out.stdout);
+  assert.match(out.stdout, /DATED ON A TEST NETWORK/);
+});
+
+test('a hidden entry is never dated on its own', async () => {
+  const dir = scratch();
+  const list = records();
+  const entries = visible(list);
+  entries[2] = { withheld: { sequence_number: 2, record_sha256: recordHash(list[2]) }, proof_id: proofId(2) };
+  const file = write(dir, entries);
+  allDated(dir, list);
+  const out = await run(file, `--proofs=${path.join(dir, 'proofs')}`, `--rpc=${rpc}`, '--all');
+  assert.equal(out.status, 0, out.stdout);
+  assert.doesNotMatch(out.stdout, /entry 2 /);
+});
+
+test('a record that states a time after its own anchor fails; one anchored long after its time is said', async () => {
+  const list = records();
+  const early = scratch();
+  const earlyFile = write(early, visible(list));
+  allDated(early, list, () => '2026-12-02T07:00:00.000Z');
+  const impossible = await run(earlyFile, `--proofs=${path.join(early, 'proofs')}`, `--rpc=${rpc}`);
+  assert.equal(impossible.status, 1, impossible.stdout);
+  assert.match(impossible.stdout, /after its own anchor/);
+
+  const late = scratch();
+  const lateFile = write(late, visible(list));
+  allDated(late, list, () => '2026-12-02T11:30:00.000Z');
+  const slow = await run(lateFile, `--proofs=${path.join(late, 'proofs')}`, `--rpc=${rpc}`);
+  assert.equal(slow.status, 0, slow.stdout);
+  assert.match(slow.stdout, /anchored 3 h 30 min after the time it states/);
+});
+
+test('a mainnet anchor is the date even when a test-network anchor is earlier', async () => {
+  const dir = scratch();
+  const list = records();
+  const file = write(dir, visible(list));
+  const main = anchoredProof(proofId(4), recordHash(list[4]), '2026-12-02T08:06:00.000Z');
+  const test = anchoredProof(`${proofId(4)}-t`, recordHash(list[4]), '2026-12-02T08:05:00.000Z', { chainId: 80002 });
+  main.anchors.push({ ...test.anchors[0], payload: main.anchors[0].payload });
+  chain.set(test.anchors[0].tx_hash, { ...chain.get(test.anchors[0].tx_hash), payload: main.anchors[0].payload });
+  writeFileSync(path.join(dir, 'proofs', `${proofId(4)}.json`), JSON.stringify(main));
+  const out = await run(file, `--proofs=${path.join(dir, 'proofs')}`, `--rpc=${rpc}`);
+  assert.equal(out.status, 0, out.stdout);
+  assert.match(out.stdout, /08:06:00.000Z · Polygon Mainnet/);
+});
+
+test('text outside every hash is refused: a record\'s batch member, an unknown key on an entry', () => {
+  const list = records();
+  const withBatch = visible(list);
+  withBatch[2] = { record: { ...list[2], batch: { note: 'APPROVED BY THE CFO' } }, proof_id: proofId(2) };
+  assert.deepEqual(verifyEntries(withBatch).firstBroken, { index: 2, problem: 'shape' });
+  const withKey = visible(list);
+  withKey[1] = { ...withKey[1], note: 'approved' };
+  assert.deepEqual(verifyEntries(withKey).firstBroken, { index: 1, problem: 'shape' });
 });
 

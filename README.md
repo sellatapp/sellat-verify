@@ -117,7 +117,7 @@ showing it, and a close record commits to all of them.
 
 ```console
 $ sellat-verify trace trace.json --fetch          # the chain, then the last record's date
-$ sellat-verify trace trace.json --fetch --all    # date every record
+$ sellat-verify trace trace.json --fetch --all    # date every visible record, each by its own proof
 $ sellat-verify trace trace.json --proofs=./proofs
 $ sellat-verify trace trace.jsonl --offline       # the chain only, no date
 ```
@@ -140,13 +140,17 @@ chain binds:
   hash; what it follows cannot be checked until the trace is closed, and a
   hidden record at the very end is tied to nothing.
 
+Each dated record's stated time is compared with its block's: a record
+that claims a time after its own anchor fails; one anchored long after the
+time it states is reported. Only a mainnet date (Polygon, Ethereum) counts.
+
 | Exit code | Meaning |
 | --- | --- |
 | `0` | Verified: chain intact and closed, and dated (or, with `--offline`, consistent) |
 | `1` | Verification failed: the chain, a record and its proof, or a proof and the chain disagree |
 | `2` | Wrong usage, an unknown option included |
 | `3` | Not verified: no node could be reached to read the date |
-| `4` | Intact, but not a full answer: the trace is not closed, a proof is missing (with `--all`, any of them), or the date is on a test network |
+| `4` | Intact, but not a full answer: the trace is not closed, a proof is missing (with `--all`, any visible record's), or a date is on a test network |
 
 What it does not show: that what the records say is true, or that the agent
 recorded everything it did. It shows what was recorded, in that order, and

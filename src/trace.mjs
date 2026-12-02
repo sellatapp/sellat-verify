@@ -108,6 +108,8 @@ export function verifyRecords(records) {
  *    anchorIndex, linkedFrom, headSha256 }`.
  * It never throws on malformed entries: they are a `shape` verdict.
  */
+const ENTRY_KEYS = new Set(['record', 'withheld', 'proof_id']);
+
 export function verifyEntries(entries) {
   let withheld = 0;
   const broken = (index, problem) => ({
@@ -141,6 +143,9 @@ export function verifyEntries(entries) {
     const isWithheld = 'withheld' in entry;
     // One or the other: a visible record shipped beside a «withheld» hash would never be checked.
     if (isWithheld === 'record' in entry) return broken(index, 'shape');
+    // Nothing beside them but a proof id: anything else would be read as part of the trace
+    // without being covered by any hash.
+    if (Object.keys(entry).some((key) => !ENTRY_KEYS.has(key))) return broken(index, 'shape');
 
     if (isWithheld) {
       const hidden = entry.withheld;
@@ -155,7 +160,9 @@ export function verifyEntries(entries) {
     }
 
     const record = entry.record;
-    if (!isObject(record) || !hasShape(record)) return broken(index, 'shape');
+    // The draft's detached `batch` is left out of the hash (§6.1); Sellat never writes one, so a
+    // record that carries it carries text no hash covers.
+    if (!isObject(record) || !hasShape(record) || 'batch' in record) return broken(index, 'shape');
 
     if (index === 0) {
       if (record.parent_record_id !== null || record.prev_hash !== null || event(record) !== 'session_start' || record.record_phase !== 'concurrent') {
@@ -239,8 +246,12 @@ export function verifyRows(rows) {
   return verifyRecords(rows.map((row) => row.record));
 }
 
-/** A trace as a file a reader can keep and date: every record with its proof id (`sellat-trace-export/1`). */
-export function toExport(traceView, rows) {
+/**
+ * A trace as a file a reader can keep and date: every record with its proof id
+ * (`sellat-trace-export/1`). The positions in `withhold` are written as the
+ * link writes a hidden step — its place and its hash, no content, no proof id.
+ */
+export function toExport(traceView, rows, withhold = new Set()) {
   const head = JSON.stringify({
     format: 'sellat-trace-export/1',
     record_format: 'draft-sharif-agent-audit-trail-09',
@@ -248,7 +259,11 @@ export function toExport(traceView, rows) {
     name: traceView?.name ?? null,
     state: traceView?.state ?? null,
   });
-  const entries = rows.map((row) => `{"record":${jcs(row.record)},"proof_id":${JSON.stringify(row.proof_id ?? null)}}`);
+  const entries = rows.map((row) =>
+    withhold.has(row.sequence)
+      ? JSON.stringify({ withheld: { sequence_number: row.sequence, record_sha256: row.record_sha256 } })
+      : `{"record":${jcs(row.record)},"proof_id":${JSON.stringify(row.proof_id ?? null)}}`,
+  );
   return `${head.slice(0, -1)},"entries":[\n${entries.join(',\n')}\n]}\n`;
 }
 

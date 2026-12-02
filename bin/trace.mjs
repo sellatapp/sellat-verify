@@ -36,7 +36,8 @@ the anchoring date of the record the chain ends at, read from the chain.
                   or a .jsonl of records (which has no proof ids: chain only)
   --proofs=<dir>  the records' proofs, as <proof_id>.json
   --fetch         download them from https://sellat.app/api/v2/proof/<id>.json
-  --all           date every record that has a proof; all of them must be dated
+  --all           date every visible record, each by its own proof: all must be
+                  dated, on a network whose date is evidence
   --offline       the chain only: no date is proven
   --rpc=<url>     ask only this JSON-RPC node
 
@@ -51,7 +52,20 @@ Exit codes:
 const DEFAULT_FETCH_BASE = 'https://sellat.app/api/v2/proof';
 const KNOWN_FLAGS = new Set(['--help', '--offline', '--all', '--fetch']);
 const KNOWN_VALUES = new Set(['fetch', 'proofs', 'rpc']);
-const NETWORKS = { 137: 'Polygon Mainnet', 80002: 'Polygon Amoy TESTNET' };
+const NETWORKS = { 1: 'Ethereum Mainnet', 137: 'Polygon Mainnet', 80002: 'Polygon Amoy TESTNET' };
+/** Networks whose date is evidence. Any other chain id, a test network included, is not. */
+const MAINNETS = new Set([1, 137]);
+const isMainnet = (chainId) => MAINNETS.has(Number(chainId));
+
+/** A record may state a time a little after its block's: clocks differ. Beyond this, it is impossible. */
+const CLOCK_SKEW_MS = 5 * 60 * 1000;
+/** A record anchored this long after the time it states is said, not failed: it depends on the anchoring speed. */
+const LATE_ANCHOR_MS = 15 * 60 * 1000;
+
+function duration(ms) {
+  const minutes = Math.round(ms / 60000);
+  return minutes < 120 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+}
 
 /** Proofs and nodes are other people's text: nothing they send may steer the terminal or fake a line. */
 const plain = (value) => String(value).replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').slice(0, 300);
@@ -91,7 +105,8 @@ async function loadProof(proofId, options) {
     }
   } else if (options.fetchBase) {
     try {
-      const response = await fetch(`${options.fetchBase}/${proofId}.json`);
+      // A server that never answers must not hang the check.
+      const response = await fetch(`${options.fetchBase}/${proofId}.json`, { signal: AbortSignal.timeout(20_000) });
       if (!response.ok) return { error: `HTTP ${response.status} for ${proofId}.json${response.status === 425 || response.status === 202 ? ' (not anchored yet)' : ''}` };
       proof = await response.json();
     } catch (error) {
@@ -134,7 +149,8 @@ async function dateRecord(hash, proof, options) {
   if (!confirmed.length) {
     return unreachable ? { state: 'unreachable' } : { state: 'failed', detail: 'the proof has no anchor that could be checked on a chain' };
   }
-  confirmed.sort((a, b) => (a.time < b.time ? -1 : 1));
+  // The earliest date on a network whose date is evidence; a test network's only when there is no other.
+  confirmed.sort((a, b) => (isMainnet(b.chainId) - isMainnet(a.chainId)) || (a.time < b.time ? -1 : 1));
   return { state: 'dated', ...confirmed[0] };
 }
 
@@ -187,8 +203,12 @@ export async function runTrace(args) {
   }
 
   const hashOf = (index) => ('withheld' in entries[index] ? entries[index].withheld.record_sha256 : recordHash(entries[index].record));
-  // --all: every entry the file gives a proof for. A hidden entry has none; a closed trace covers it.
-  const targets = options.all ? entries.map((_, index) => index).filter((index) => index === chain.anchorIndex || proofIds[index]) : [chain.anchorIndex];
+  // --all: every visible record, each with its own proof, and the anchor. A hidden entry is not
+  // dated on its own — a closed trace covers it, an open one may not — and a record whose proof id is
+  // missing from the file is counted as not dated, never skipped (second review, R7).
+  const targets = options.all
+    ? entries.map((_, index) => index).filter((index) => index === chain.anchorIndex || 'record' in entries[index])
+    : [chain.anchorIndex];
   const dated = new Map();
   let failed = false;
   let unreachable = 0;
@@ -196,6 +216,11 @@ export async function runTrace(args) {
   console.log('');
   for (const index of targets) {
     const label = `entry ${index}`.padEnd(22);
+    if (!proofIds[index]) {
+      missing += 1;
+      console.log(` ? ${label} no proof id in this file`);
+      continue;
+    }
     const loaded = await loadProof(proofIds[index], options);
     if (!loaded.proof) {
       missing += 1;
@@ -212,6 +237,18 @@ export async function runTrace(args) {
     } else {
       dated.set(index, result);
       console.log(` ✓ ${label} existed no later than ${plain(result.time)} · ${network(result.chainId)} · tx ${plain(result.tx)}`);
+      // The time a record states is the recorder's clock; its block's time is evidence. A record
+      // cannot have been written after it was anchored; long before is said (second review, R9).
+      const stated = 'record' in entries[index] ? Date.parse(entries[index].record.timestamp) : NaN;
+      const block = Date.parse(result.time);
+      if (Number.isFinite(stated) && Number.isFinite(block)) {
+        if (stated - block > CLOCK_SKEW_MS) {
+          failed = true;
+          console.log(` ✗ ${''.padEnd(22)} it states ${plain(entries[index].record.timestamp)}, ${duration(stated - block)} after its own anchor`);
+        } else if (block - stated > LATE_ANCHOR_MS) {
+          console.log(` · ${''.padEnd(22)} anchored ${duration(block - stated)} after the time it states (${plain(entries[index].record.timestamp)})`);
+        }
+      }
     }
   }
 
@@ -230,8 +267,9 @@ export async function runTrace(args) {
   }
   const covered = closed ? 'every record in it' : `its records ${chain.linkedFrom}–${chain.anchorIndex}`;
   const when = `${covered} existed no later than ${plain(anchor.time)} (the anchoring block's time of entry ${chain.anchorIndex}, read from ${network(anchor.chainId)})`;
-  if (anchor.chainId !== 137) {
-    console.log(`\nINTACT, DATED ON A TEST NETWORK — ${when}. A test network's date is not evidence.`);
+  const offNetwork = [...dated.values()].filter((result) => !isMainnet(result.chainId)).length;
+  if (!isMainnet(anchor.chainId) || offNetwork) {
+    console.log(`\nINTACT, DATED ON A TEST NETWORK — ${when}. ${offNetwork > 1 ? `${offNetwork} dates come from a network` : 'A date from a network'} whose date is not evidence.`);
     return 4;
   }
   if (!closed) {
