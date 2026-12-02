@@ -112,8 +112,11 @@ proven either way, and it must not be shown as a failed verification.
 A trace is a job recorded step by step, where each record carries the SHA-256
 of the one before it, in the format of the IETF Internet-Draft
 [Agent Audit Trail](https://datatracker.ietf.org/doc/draft-sharif-agent-audit-trail/)
-(-09): no record can be changed, removed or reordered without the chain
-showing it, and a close record commits to all of them.
+(-09). Each record is dated on a public network within minutes of being
+written; from then on none can be changed, removed or reordered without it
+showing — a rewritten trace verifies too, but with later dates, and this
+tool reports a record anchored long after the time it states — and a close
+record commits to all of them.
 
 ```console
 $ sellat-verify trace trace.json --fetch          # the chain, then the last record's date
