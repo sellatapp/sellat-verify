@@ -6,19 +6,34 @@
  * the SHA-256 of the one before it (`prev_hash`), computed over the previous
  * record's RFC 8785 (JCS) bytes. This module recomputes every hash from the
  * records alone and walks the draft's verification procedure (§6.3): steps
- * 1, 2, 4, 5, 6, 9a and 10. It does not ask the server for its verdict.
+ * 1, 2, 4, 5, 6, 7, 9a and 10. It never takes a server's word for a verdict.
  *
- * What it cannot check by itself: that each record was anchored at its date.
- * That is each record's own proof (`proof_id`): `sellat status <proof_id>`,
- * or sellat-verify on its proof.json.
+ * What it cannot check by itself: that a record was anchored at its date.
+ * That is the record's own proof (sellat-proof/2), checked against the chain
+ * by sellat-verify.
  *
- * Zero dependencies, like the rest of the CLI. It must give the same answer
- * as sellat-app's `src/lib/trace/verify.ts`.
+ * WITHHELD RECORDS. A shared link may hide a record: the entry is then its
+ * position and its hash, not its content. What that hash is tied to depends
+ * on the trace:
+ *   - in a CLOSED trace the close record's `session_hash` commits to every
+ *     hash in order, so a withheld record is as bound as a visible one;
+ *   - in an OPEN trace a withheld record is bound only forwards: the next
+ *     visible record names its hash, but what the withheld record follows
+ *     cannot be checked, and a withheld entry at the very end is tied to
+ *     nothing.
+ * So the verdict says which entry a date may be read from (`anchorIndex`) and
+ * from which entry on that date covers the chain (`linkedFrom`). Never speak
+ * of «every record» beyond that range.
+ *
+ * This file is identical in sellat-cli and sellat-verify, and must give the
+ * same answer as sellat-app's `src/lib/trace/verify.ts`: the three share one
+ * fixture (`test/fixtures/closed-trace.jsonl`). Zero dependencies.
  */
 
 import { createHash } from 'node:crypto';
 
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const HEX_64 = /^[0-9a-f]{64}$/;
 
 function text(value) {
   if (LONE_SURROGATE.test(value)) {
@@ -73,55 +88,73 @@ function hasShape(record) {
   );
 }
 
-const event = (record) => (record.action_type === 'lifecycle' ? record.action_detail.event : null);
+const event = (record) => (record.action_type === 'lifecycle' && typeof record.action_detail.event === 'string' ? record.action_detail.event : null);
 
 function phaseProblem({ action_type: type, outcome, record_phase: phase }) {
   const mustBeBefore = (type === 'decision' && (outcome === 'denied' || outcome === 'escalated')) || (type === 'delegation' && outcome === 'denied');
   return mustBeBefore && phase !== 'pre_execution';
 }
 
-/**
- * The verdict of a list of records, in order. Returns
- * `{ integrity: 'intact'|'broken', firstBroken: {index, problem}|null,
- *    completeness: 'closed'|'open', records, withheld, headSha256 }`.
- */
+/** The verdict of a list of records, in order (none withheld). */
 export function verifyRecords(records) {
   return verifyEntries(records.map((record) => ({ record })));
 }
 
 /**
- * The same, over entries: `{ record }`, or `{ withheld: { sequence_number,
- * record_sha256 } }` for a record its owner hid from a shared link — its
- * position and hash, not its content. The chain still holds through it: the
- * next record names that hash, and the close record commits to it.
+ * The verdict of a list of entries: `{ record }`, or
+ * `{ withheld: { sequence_number, record_sha256 } }`. Returns
+ * `{ integrity: 'intact'|'broken', firstBroken: {index, problem}|null,
+ *    completeness: 'closed'|'open', records, withheld,
+ *    anchorIndex, linkedFrom, headSha256 }`.
+ * It never throws on malformed entries: they are a `shape` verdict.
  */
 export function verifyEntries(entries) {
   let withheld = 0;
-  const broken = (index, problem) => ({ integrity: 'broken', firstBroken: { index, problem }, completeness: 'open', records: entries.length, withheld, headSha256: null });
-  if (!entries.length) return broken(0, 'empty');
+  const broken = (index, problem) => ({
+    integrity: 'broken',
+    firstBroken: { index, problem },
+    completeness: 'open',
+    records: Array.isArray(entries) ? entries.length : 0,
+    withheld,
+    anchorIndex: -1,
+    linkedFrom: -1,
+    headSha256: null,
+  });
+  if (!Array.isArray(entries) || !entries.length) return broken(0, 'empty');
 
   const hashes = [];
   const ids = new Set();
+  const nonces = new Set();
+  let previous = null;
   let sessionId = null;
   let usesSequence = null;
   let lastTime = -Infinity;
   let closedAt = -1;
+  let lastVisible = -1;
+  let lastWithheld = -1;
+  let openLinkedFrom = 0;
 
-  let previous = null;
   for (let index = 0; index < entries.length; index += 1) {
     const entry = entries[index];
     if (closedAt !== -1) return broken(index, 'after_close');
-    if (isObject(entry) && 'withheld' in entry) {
-      const { sequence_number: sequence, record_sha256: sha } = entry.withheld ?? {};
+    if (!isObject(entry)) return broken(index, 'shape');
+    const isWithheld = 'withheld' in entry;
+    // One or the other: a visible record shipped beside a «withheld» hash would never be checked.
+    if (isWithheld === 'record' in entry) return broken(index, 'shape');
+
+    if (isWithheld) {
+      const hidden = entry.withheld;
       if (index === 0) return broken(index, 'genesis');
-      if (typeof sha !== 'string' || !/^[0-9a-f]{64}$/.test(sha)) return broken(index, 'shape');
-      if (sequence !== index || usesSequence === false) return broken(index, 'sequence');
+      if (!isObject(hidden) || typeof hidden.record_sha256 !== 'string' || !HEX_64.test(hidden.record_sha256)) return broken(index, 'shape');
+      if (hidden.sequence_number !== index || usesSequence === false) return broken(index, 'sequence');
       withheld += 1;
-      hashes.push(sha);
+      lastWithheld = index;
+      hashes.push(hidden.record_sha256);
       previous = null;
       continue;
     }
-    const record = isObject(entry) ? entry.record : undefined;
+
+    const record = entry.record;
     if (!isObject(record) || !hasShape(record)) return broken(index, 'shape');
 
     if (index === 0) {
@@ -134,6 +167,8 @@ export function verifyEntries(entries) {
       if (record.prev_hash !== hashes[index - 1]) return broken(index, 'link');
       if (record.parent_record_id === null || (previous !== null && record.parent_record_id !== previous.record_id)) return broken(index, 'parent');
       if (record.session_id !== sessionId) return broken(index, 'session');
+      // §8.1: a session starts once.
+      if (event(record) === 'session_start') return broken(index, 'genesis');
     }
     if (('sequence_number' in record) !== usesSequence || (usesSequence && record.sequence_number !== index)) return broken(index, 'sequence');
 
@@ -143,59 +178,113 @@ export function verifyEntries(entries) {
 
     if (ids.has(record.record_id)) return broken(index, 'duplicate');
     ids.add(record.record_id);
+    // §6.3 step 7.
+    if (typeof record.nonce === 'string') {
+      if (nonces.has(record.nonce)) return broken(index, 'duplicate');
+      nonces.add(record.nonce);
+    }
     if (phaseProblem(record)) return broken(index, 'phase');
 
+    let hash;
+    try {
+      hash = recordHash(record);
+    } catch {
+      // Text that is not valid Unicode, or a value JSON cannot hold.
+      return broken(index, 'shape');
+    }
     if (event(record) === 'session_end') {
       if (record.record_phase !== 'post_execution' || record.action_detail.session_hash !== sessionHash(hashes)) return broken(index, 'close');
       closedAt = index;
     }
-    hashes.push(recordHash(record));
+    hashes.push(hash);
     previous = record;
+    lastVisible = index;
+    openLinkedFrom = lastWithheld === -1 ? 0 : lastWithheld;
   }
 
+  // Closed: the close record commits to every hash, so the whole list is bound to it.
+  // Open: the date is read from the last visible record, and holds back to the last
+  // withheld entry before it; a withheld entry after it is tied to nothing.
+  const closed = closedAt === entries.length - 1;
+  const anchorIndex = closed ? closedAt : lastVisible;
   return {
     integrity: 'intact',
     firstBroken: null,
-    completeness: closedAt === entries.length - 1 ? 'closed' : 'open',
+    completeness: closed ? 'closed' : 'open',
     records: entries.length,
     withheld,
-    headSha256: hashes[hashes.length - 1],
+    anchorIndex,
+    linkedFrom: closed ? 0 : openLinkedFrom,
+    headSha256: hashes[anchorIndex] ?? null,
   };
 }
 
 /**
- * Checks what the server sent: every record hashes to the hash it was stored
- * with, and the chain holds. `traceView` is the body of GET /api/v2/traces/:id.
+ * Checks what an API answered: every record hashes to the hash it was stored
+ * with, and the chain holds. `rows` are the `record_list` rows of
+ * GET /api/v2/traces/:id, every page of them, in order.
  */
-export function verifyTraceView(traceView) {
-  const list = traceView?.record_list ?? [];
-  for (let index = 0; index < list.length; index += 1) {
-    if (recordHash(list[index].record) !== list[index].record_sha256) {
-      return { integrity: 'broken', firstBroken: { index, problem: 'stored_hash' }, completeness: 'open', records: list.length, withheld: 0, headSha256: null };
+export function verifyRows(rows) {
+  for (let index = 0; index < rows.length; index += 1) {
+    let hash = null;
+    try {
+      hash = isObject(rows[index]?.record) ? recordHash(rows[index].record) : null;
+    } catch {
+      hash = null;
+    }
+    if (hash === null || hash !== rows[index].record_sha256) {
+      return { integrity: 'broken', firstBroken: { index, problem: 'stored_hash' }, completeness: 'open', records: rows.length, withheld: 0, anchorIndex: -1, linkedFrom: -1, headSha256: null };
     }
   }
-  return verifyRecords(list.map((row) => row.record));
+  return verifyRecords(rows.map((row) => row.record));
 }
 
-/** The draft's primary export: one record per line (§10.1). */
-export function toJsonl(traceView) {
-  return (traceView?.record_list ?? []).map((row) => jcs(row.record)).join('\n') + '\n';
+/** A trace as a file a reader can keep and date: every record with its proof id (`sellat-trace-export/1`). */
+export function toExport(traceView, rows) {
+  const head = JSON.stringify({
+    format: 'sellat-trace-export/1',
+    record_format: 'draft-sharif-agent-audit-trail-09',
+    trace_id: traceView?.id ?? null,
+    name: traceView?.name ?? null,
+    state: traceView?.state ?? null,
+  });
+  const entries = rows.map((row) => `{"record":${jcs(row.record)},"proof_id":${JSON.stringify(row.proof_id ?? null)}}`);
+  return `${head.slice(0, -1)},"entries":[\n${entries.join(',\n')}\n]}\n`;
+}
+
+/** The draft's primary export: one record per line (§10.1). It carries no proof ids, so it cannot be dated. */
+export function toJsonl(rows) {
+  return rows.map((row) => jcs(row.record)).join('\n') + '\n';
 }
 
 /**
- * Reads what a reader may hold: the `.jsonl` of `sellat trace show --out`
- * (records), or the `trace.json` a shared link downloads
- * (`sellat-trace-export/1`, entries that may be withheld). Returns entries.
+ * Reads what a reader may hold: a `sellat-trace-export/1` file (the
+ * trace.json of a shared link, or of `sellat trace show --out`), or a `.jsonl`
+ * of records. Returns `{ entries, proofIds }`; throws on anything else.
  */
-export function readTraceFile(text) {
-  const trimmed = text.trim();
-  if (trimmed.startsWith('{') && !trimmed.includes('\n{')) {
-    const parsed = JSON.parse(trimmed);
-    if (parsed?.format === 'sellat-trace-export/1' && Array.isArray(parsed.entries)) {
-      return parsed.entries.map((entry) => ('withheld' in entry ? { withheld: entry.withheld } : { record: entry.record }));
-    }
+export function readTraceFile(raw) {
+  const text = raw.replace(/^﻿/, '').trim();
+  let whole;
+  try {
+    whole = JSON.parse(text);
+  } catch {
+    whole = undefined;
   }
-  return fromJsonl(text).map((record) => ({ record }));
+  if (isObject(whole) && 'format' in whole) {
+    if (whole.format !== 'sellat-trace-export/1' || !Array.isArray(whole.entries)) {
+      throw new Error(`not a sellat-trace-export/1 file (format: ${JSON.stringify(whole.format)})`);
+    }
+    return {
+      entries: whole.entries.map((entry) => {
+        if (!isObject(entry)) return entry;
+        const { proof_id: _proofId, ...rest } = entry;
+        return rest;
+      }),
+      proofIds: whole.entries.map((entry) => (isObject(entry) && typeof entry.proof_id === 'string' ? entry.proof_id : null)),
+    };
+  }
+  const records = fromJsonl(text);
+  return { entries: records.map((record) => ({ record })), proofIds: records.map(() => null) };
 }
 
 /** Reads a `.jsonl` export back into records. */

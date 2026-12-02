@@ -1,15 +1,18 @@
 /**
  * `sellat-verify trace <file>` — a Sellat Trace, checked without Sellat.
  *
- *   1. The chain, from the records alone: every hash recomputed over RFC 8785
+ *   1. The chain, from the entries alone: every hash recomputed over RFC 8785
  *      bytes, and the verification procedure of the IETF draft «Agent Audit
- *      Trail» (-09) §6.3 (`src/trace.mjs`). Records the owner hid from a
- *      shared link count by their position and hash.
- *   2. The date, unless --offline: the head record's own proof
- *      (sellat-proof/2), checked against the record's hash, then its anchor
- *      read from the chain. Every record names the hash of the one before it,
- *      so the head's proven date is a date no record can be later than. With
- *      --all, every record's proof is checked and dated.
+ *      Trail» (-09) §6.3 (`src/trace.mjs`).
+ *   2. The date, unless --offline: the proof (sellat-proof/2) of the entry the
+ *      chain is anchored at — the close record of a closed trace, the last
+ *      visible record of an open one — checked against that record's hash,
+ *      then every one of its anchors read from the chain. With --all, every
+ *      record that has a proof is dated, and all of them must be.
+ *
+ * What a date covers is never more than the chain binds (`linkedFrom` …
+ * `anchorIndex`): a closed trace whole; an open one back to its last hidden
+ * record, and no further.
  *
  * Where the proofs come from: --proofs=<dir> holds them as <proof_id>.json;
  * --fetch downloads them from the public proof URL (by default
@@ -27,167 +30,214 @@ export const TRACE_HELP = `Usage: sellat-verify trace <trace.json|trace.jsonl> [
 
 Checks a Sellat Trace: the chain of records (each one carries the SHA-256 of
 the one before it, in the format of the IETF draft «Agent Audit Trail»), then
-the anchoring date of its last record, read from the chain. A record its
-owner hid from a shared link is checked by its position and hash.
+the anchoring date of the record the chain ends at, read from the chain.
 
-  <file>          the trace.json a shared link downloads, or a .jsonl export
+  <file>          the trace.json of a shared link or of "sellat trace show --out",
+                  or a .jsonl of records (which has no proof ids: chain only)
   --proofs=<dir>  the records' proofs, as <proof_id>.json
   --fetch         download them from https://sellat.app/api/v2/proof/<id>.json
-  --all           check and date every record, not only the last one
+  --all           date every record that has a proof; all of them must be dated
   --offline       the chain only: no date is proven
+  --rpc=<url>     ask only this JSON-RPC node
 
 Exit codes:
   0  verified: chain intact and closed, and its date proven (or --offline)
   1  verification failed
   2  wrong usage
   3  not verified: no node could be reached to read the chain
-  4  intact, but not a full answer: the trace is not closed, or no proof was
-     given to date it`;
+  4  intact, but not a full answer: the trace is not closed, a proof is
+     missing, or the date is on a test network`;
 
 const DEFAULT_FETCH_BASE = 'https://sellat.app/api/v2/proof';
+const KNOWN_FLAGS = new Set(['--help', '--offline', '--all', '--fetch']);
+const KNOWN_VALUES = new Set(['fetch', 'proofs', 'rpc']);
+const NETWORKS = { 137: 'Polygon Mainnet', 80002: 'Polygon Amoy TESTNET' };
+
+/** Proofs and nodes are other people's text: nothing they send may steer the terminal or fake a line. */
+const plain = (value) => String(value).replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').slice(0, 300);
 
 function parse(args) {
-  const flags = new Set(args.filter((a) => a.startsWith('--') && !a.includes('=')));
-  const value = (name) => args.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
+  const flags = args.filter((a) => a.startsWith('--') && !a.includes('='));
+  const valued = args.filter((a) => a.startsWith('--') && a.includes('='));
+  const unknown = [
+    ...flags.filter((flag) => !KNOWN_FLAGS.has(flag)),
+    ...valued.filter((flag) => !KNOWN_VALUES.has(flag.slice(2, flag.indexOf('=')))),
+  ];
+  const value = (name) => valued.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
   const positional = args.filter((a) => !a.startsWith('--'));
   return {
     file: positional[0],
-    extra: positional.length !== 1,
-    help: flags.has('--help'),
-    offline: flags.has('--offline'),
-    all: flags.has('--all'),
-    fetchBase: flags.has('--fetch') ? DEFAULT_FETCH_BASE : value('fetch')?.replace(/\/+$/, ''),
+    positionals: positional.length,
+    unknown,
+    help: flags.includes('--help'),
+    offline: flags.includes('--offline'),
+    all: flags.includes('--all'),
+    fetchBase: flags.includes('--fetch') ? DEFAULT_FETCH_BASE : value('fetch')?.replace(/\/+$/, ''),
     proofsDir: value('proofs'),
     rpc: value('rpc'),
   };
 }
 
 async function loadProof(proofId, options) {
-  if (!/^[0-9a-f-]{36}$/i.test(proofId ?? '')) return { error: 'no proof id in the file' };
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(proofId ?? '')) {
+    return { error: 'the file gives no proof id for it' };
+  }
+  let proof;
   if (options.proofsDir) {
     try {
-      return { proof: JSON.parse(await readFile(join(options.proofsDir, `${proofId}.json`), 'utf8')) };
+      proof = JSON.parse(await readFile(join(options.proofsDir, `${proofId}.json`), 'utf8'));
     } catch (error) {
-      return { error: `could not read ${proofId}.json: ${error.message}` };
+      return { error: `could not read ${proofId}.json: ${plain(error.message)}` };
     }
-  }
-  if (options.fetchBase) {
+  } else if (options.fetchBase) {
     try {
       const response = await fetch(`${options.fetchBase}/${proofId}.json`);
       if (!response.ok) return { error: `HTTP ${response.status} for ${proofId}.json${response.status === 425 || response.status === 202 ? ' (not anchored yet)' : ''}` };
-      return { proof: await response.json() };
+      proof = await response.json();
     } catch (error) {
-      return { error: `could not download ${proofId}.json: ${error.message}` };
+      return { error: `could not download ${proofId}.json: ${plain(error.message)}` };
     }
+  } else {
+    return { error: 'no proof given: pass --proofs=<dir> or --fetch' };
   }
-  return { error: null };
+  return proof && typeof proof === 'object' && !Array.isArray(proof) ? { proof } : { error: `${proofId}.json is not a proof` };
 }
 
-const mark = (ok) => (ok ? '✓' : '✗');
+/**
+ * One record against its proof and the chain. Every anchor is read: one that
+ * disagrees fails the record, one that cannot be read proves nothing, and
+ * the date is the earliest confirmed one.
+ */
+async function dateRecord(hash, proof, options) {
+  const offline = verifyProofOffline(proof, hash);
+  const bad = offline.checks.find((check) => !check.ok);
+  if (bad) return { state: 'failed', detail: `${plain(bad.name)}: ${plain(bad.detail)}` };
+  const confirmed = [];
+  let unreachable = 0;
+  for (const anchor of proof.anchors ?? []) {
+    let result;
+    try {
+      result = await checkAnchorOnChain(anchor, options.rpc ? { rpcUrl: options.rpc } : {});
+    } catch {
+      // A node that answers nonsense has proven nothing either way.
+      unreachable += 1;
+      continue;
+    }
+    if (result.unreachable) {
+      unreachable += 1;
+    } else if (!result.ok) {
+      return { state: 'failed', detail: `anchor: ${plain(result.detail)}` };
+    } else {
+      confirmed.push({ time: result.blockTimestamp, chainId: anchor.chain_id, tx: anchor.tx_hash });
+    }
+  }
+  if (!confirmed.length) {
+    return unreachable ? { state: 'unreachable' } : { state: 'failed', detail: 'the proof has no anchor that could be checked on a chain' };
+  }
+  confirmed.sort((a, b) => (a.time < b.time ? -1 : 1));
+  return { state: 'dated', ...confirmed[0] };
+}
+
+const network = (chainId) => NETWORKS[chainId] ?? `chain ${plain(chainId)}`;
 
 export async function runTrace(args) {
   const options = parse(args);
-  if (options.help || options.extra || !options.file) {
+  if (options.help) {
     console.log(TRACE_HELP);
-    return options.help && !options.extra ? 0 : 2;
+    return 0;
+  }
+  if (options.unknown.length || options.positionals !== 1) {
+    if (options.unknown.length) console.log(`Unknown option: ${plain(options.unknown.join(' '))}\n`);
+    console.log(TRACE_HELP);
+    return 2;
   }
 
   let entries;
-  let raw;
+  let proofIds;
   try {
-    raw = await readFile(options.file, 'utf8');
-    entries = readTraceFile(raw);
+    ({ entries, proofIds } = readTraceFile(await readFile(options.file, 'utf8')));
   } catch (error) {
-    console.log(`✗ could not read ${options.file}: ${error.message}`);
+    console.log(` ✗ could not read ${plain(options.file)}: ${plain(error.message)}`);
     return 1;
-  }
-  // The proof ids travel in a link's trace.json, beside each entry.
-  let proofIds = [];
-  try {
-    const parsed = JSON.parse(raw);
-    if (Array.isArray(parsed?.entries)) proofIds = parsed.entries.map((entry) => entry.proof_id ?? null);
-  } catch {
-    /* a .jsonl export has no proof ids */
   }
 
   const chain = verifyEntries(entries);
-  console.log(`trace  ${options.file}`);
+  console.log(`trace  ${plain(options.file)}`);
   console.log(`format draft-sharif-agent-audit-trail-09 (records), ${entries.length} entries${chain.withheld ? `, ${chain.withheld} hidden by the owner` : ''}\n`);
   if (chain.integrity !== 'intact') {
-    console.log(` ✗ chain                  broken at record ${chain.firstBroken.index}: ${chain.firstBroken.problem}`);
+    console.log(` ✗ chain                  broken at entry ${chain.firstBroken.index}: ${chain.firstBroken.problem}`);
     console.log('\nVERIFICATION FAILED — the chain of records does not hold.');
     return 1;
   }
-  console.log(` ✓ chain                  every record names the hash of the one before it`);
-  console.log(` ${chain.completeness === 'closed' ? '✓' : '?'} close record           ${chain.completeness === 'closed' ? 'present: it commits to every record' : 'missing: records may be missing at the end'}`);
+  const closed = chain.completeness === 'closed';
+  const range = closed ? `all ${entries.length} entries` : `entries ${chain.linkedFrom}–${chain.anchorIndex}`;
+  // What is not tied to the anchor: in an open trace, everything before its last hidden entry and any hidden tail.
+  const untied = closed ? 0 : chain.linkedFrom + (entries.length - 1 - chain.anchorIndex);
+  console.log(` ✓ chain                  ${range}: each names the hash of the one before it`);
+  if (closed) {
+    console.log(' ✓ close record           present: it commits to every entry, hidden ones included');
+  } else {
+    console.log(' ? close record           missing: records may be missing at the end');
+    if (untied) console.log(` ? hidden entries         ${untied} entries are not tied to the rest while the trace is open`);
+  }
 
   if (options.offline) {
-    console.log(`\n${chain.completeness === 'closed' ? 'CONSISTENT (offline)' : 'INTACT BUT OPEN (offline)'} — the chain holds. No date is proven: run without --offline.`);
-    return chain.completeness === 'closed' ? 0 : 4;
+    console.log(`\n${closed ? 'CONSISTENT (offline)' : 'INTACT BUT OPEN (offline)'} — the chain holds. No date is proven: run without --offline.`);
+    return closed ? 0 : 4;
   }
 
   const hashOf = (index) => ('withheld' in entries[index] ? entries[index].withheld.record_sha256 : recordHash(entries[index].record));
-  const targets = options.all ? entries.map((_, index) => index) : [entries.length - 1];
-  const proven = [];
+  // --all: every entry the file gives a proof for. A hidden entry has none; a closed trace covers it.
+  const targets = options.all ? entries.map((_, index) => index).filter((index) => index === chain.anchorIndex || proofIds[index]) : [chain.anchorIndex];
+  const dated = new Map();
   let failed = false;
   let unreachable = 0;
   let missing = 0;
   console.log('');
   for (const index of targets) {
-    const label = `record ${index}`.padEnd(22);
+    const label = `entry ${index}`.padEnd(22);
     const loaded = await loadProof(proofIds[index], options);
     if (!loaded.proof) {
       missing += 1;
-      console.log(` ? ${label} ${loaded.error ?? 'no proof given: pass --proofs=<dir> or --fetch'}`);
+      console.log(` ? ${label} ${loaded.error}`);
       continue;
     }
-    const offline = verifyProofOffline(loaded.proof, hashOf(index));
-    const bad = offline.checks.find((check) => !check.ok);
-    if (bad) {
+    const result = await dateRecord(hashOf(index), loaded.proof, options);
+    if (result.state === 'failed') {
       failed = true;
-      console.log(` ✗ ${label} ${bad.name}: ${bad.detail}`);
-      continue;
-    }
-    let dated = null;
-    for (const anchor of loaded.proof.anchors ?? []) {
-      const result = await checkAnchorOnChain(anchor, options.rpc ? { rpcUrl: options.rpc } : {});
-      if (result.unreachable) {
-        unreachable += 1;
-        continue;
-      }
-      if (!result.ok) {
-        failed = true;
-        console.log(` ✗ ${label} anchor: ${result.detail}`);
-        break;
-      }
-      dated = result.blockTimestamp;
-      break;
-    }
-    if (dated) {
-      proven[index] = dated;
-      console.log(` ✓ ${label} existed no later than ${dated}`);
-    } else if (!failed) {
+      console.log(` ✗ ${label} ${result.detail}`);
+    } else if (result.state === 'unreachable') {
+      unreachable += 1;
       console.log(` ? ${label} no node could be reached to read the chain`);
+    } else {
+      dated.set(index, result);
+      console.log(` ✓ ${label} existed no later than ${plain(result.time)} · ${network(result.chainId)} · tx ${plain(result.tx)}`);
     }
   }
 
-  const head = entries.length - 1;
+  const anchor = dated.get(chain.anchorIndex);
   if (failed) {
     console.log('\nVERIFICATION FAILED — a record and its proof, or its proof and the chain, disagree.');
     return 1;
   }
-  if (!proven[head]) {
+  if (!anchor || dated.size < targets.length) {
     if (unreachable > 0 && missing === 0) {
-      console.log('\nNOT VERIFIED — the chain holds, but no node could be reached to read the date. Retry, or pass --rpc=<url>.');
+      console.log('\nNOT VERIFIED — the chain holds, but no node could be reached to read every date. Retry, or pass --rpc=<url>.');
       return 3;
     }
-    console.log('\nINTACT, NOT DATED — the chain holds, but the last record\'s proof was not checked. Pass --proofs=<dir> or --fetch.');
+    console.log(`\nINTACT, NOT DATED — the chain holds, but ${missing} proof(s) could not be checked. Pass --proofs=<dir> or --fetch, with a trace.json that carries proof ids.`);
     return 4;
   }
-  if (chain.completeness !== 'closed') {
-    console.log(`\nINTACT BUT OPEN — every record existed no later than ${proven[head]}, but without a close record nobody can tell whether records are missing at the end.`);
+  const covered = closed ? 'every record in it' : `its records ${chain.linkedFrom}–${chain.anchorIndex}`;
+  const when = `${covered} existed no later than ${plain(anchor.time)} (the anchoring block's time of entry ${chain.anchorIndex}, read from ${network(anchor.chainId)})`;
+  if (anchor.chainId !== 137) {
+    console.log(`\nINTACT, DATED ON A TEST NETWORK — ${when}. A test network's date is not evidence.`);
     return 4;
   }
-  console.log(`\nVERIFIED — the chain is intact and closed, and every record in it existed no later than ${proven[head]} (the anchoring block's time of its last record, read from the chain).`);
+  if (!closed) {
+    console.log(`\nINTACT BUT OPEN — ${when}. Without a close record nobody can tell whether records are missing at the end${untied ? `, and ${untied} entries are not tied to that date` : ''}.`);
+    return 4;
+  }
+  console.log(`\nVERIFIED — the chain is intact and closed, and ${when}.`);
   return 0;
 }

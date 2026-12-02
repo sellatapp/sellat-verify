@@ -146,9 +146,20 @@ A shared link exports a trace as:
 ```
 
 A `withheld` entry is a record its owner hid from the link: its position and
-hash only. Verification (`sellat-verify trace`) follows the draft's §6.3,
-steps 1, 2, 4, 5, 6, 9a and 10, counting a withheld entry's hash in the chain
-and in `session_hash`. A trace whose last entry is not a close record is
+hash only, without a proof id. An entry is a record or a withheld hash, never
+both. Every record carries a random `nonce` (32 hex characters), so the hash
+of a withheld record cannot be confirmed by guessing its content.
+
+Verification (`sellat-verify trace`) follows the draft's §6.3, steps 1, 2, 4,
+5, 6, 7, 9a and 10, counting a withheld entry's hash in the chain and in
+`session_hash`. A trace whose last entry is not a visible close record is
 reported open: the chain cannot show that no record was removed from its end.
-The trace's date is the anchoring block's time of its last record's proof.
+
+What a date covers. The date is the anchoring block's time of the proof of
+one entry — the close record of a closed trace, the last visible record of
+an open one — and it reaches as far as the chain binds: a closed trace whole
+(the close record commits to every hash); an open one back to its last
+withheld entry and no further, because what a withheld record follows cannot
+be checked. A withheld entry after the last visible record of an open trace
+is tied to nothing.
 

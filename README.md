@@ -122,22 +122,31 @@ $ sellat-verify trace trace.json --proofs=./proofs
 $ sellat-verify trace trace.jsonl --offline       # the chain only, no date
 ```
 
-`trace.json` is what a shared link downloads; a record its owner hid there
-comes as its position and hash, and the chain is checked through it. Every
-hash is recomputed here over RFC 8785 bytes. The date is the anchoring block's
-time of the **last** record's own proof, read from the chain: since every
-record names the one before it, no record can be later than it. `--fetch`
-only downloads the proofs (`https://sellat.app/api/v2/proof/<id>.json`); each
-is believed because it matches its record and the chain, not because of where
-it came from.
+`trace.json` is what a shared link downloads, or what `sellat trace show
+--out trace.json` saves. Every hash is recomputed here over RFC 8785 bytes.
+`--fetch` only downloads the proofs
+(`https://sellat.app/api/v2/proof/<id>.json`); each is believed because it
+matches its record and the chain, not because of where it came from, and
+every anchor of a proof is read: one the chain denies fails the record.
+
+**What the date covers.** The date is the anchoring block's time of one
+record's own proof, read from the chain, and it reaches exactly as far as the
+chain binds:
+
+- a **closed** trace: the close record commits to every record's hash, so
+  every record existed no later than its date — hidden ones included;
+- an **open** trace: the last visible record, back to the last hidden record
+  before it and no further. A record its owner hid is its position and its
+  hash; what it follows cannot be checked until the trace is closed, and a
+  hidden record at the very end is tied to nothing.
 
 | Exit code | Meaning |
 | --- | --- |
 | `0` | Verified: chain intact and closed, and dated (or, with `--offline`, consistent) |
 | `1` | Verification failed: the chain, a record and its proof, or a proof and the chain disagree |
-| `2` | Wrong usage |
+| `2` | Wrong usage, an unknown option included |
 | `3` | Not verified: no node could be reached to read the date |
-| `4` | Intact, but not a full answer: the trace is not closed, or no proof was given to date it |
+| `4` | Intact, but not a full answer: the trace is not closed, a proof is missing (with `--all`, any of them), or the date is on a test network |
 
 What it does not show: that what the records say is true, or that the agent
 recorded everything it did. It shows what was recorded, in that order, and
