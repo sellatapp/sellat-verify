@@ -72,10 +72,22 @@ $ sellat-verify <file> <proof.json> --offline    # math only, no network, no dat
 $ sellat-verify <file> <proof.json> --rpc=<url>  # use your own JSON-RPC node
 ```
 
-Exit code `0` means every check passed. Only the on-chain check proves a
-date, the block's time as the chain states it; `--offline` says so and states
-none. By default the on-chain check uses
-public RPC endpoints; pass `--rpc=` to use a node you control, so the
+| Exit code | Meaning |
+| --- | --- |
+| `0` | Verified (or, with `--offline`, consistent: no date proven) |
+| `1` | Verification failed: the file, the proof or the chain disagree |
+| `2` | Wrong usage |
+| `3` | Not verified: no node could be reached to read the chain. The file and the proof's math were checked; no date is proven. Retry, or pass `--rpc=` |
+
+Only the on-chain check proves a date, the block's time as the chain states
+it; `--offline` says so and states none.
+
+By default the on-chain check asks a short list of public RPC nodes per chain
+(`DEFAULT_RPCS`), one after another until one answers. Public nodes refuse,
+rate-limit or time out now and then; since 0.3.0 that moves the check to the
+next node, and when none answers the result is exit code `3`, never
+`VERIFICATION FAILED`. The line of a confirmed anchor names the node that
+confirmed it. Pass `--rpc=` to ask only a node you control, so the
 verification trusts nothing chosen by anyone else.
 
 As a library:
@@ -89,6 +101,69 @@ anchoring block. Never present the proof's own `block_timestamp` as proven:
 a `proof.json` is plain text, and since 0.2.0 a proof whose
 `block_timestamp` differs from the block's time fails the on-chain check.
 `verifyProofOffline` proves no date at all.
+
+`checkAnchorOnChain(anchor, { rpcUrl })` asks only that node; `{ rpcUrls }`
+gives your own list; with neither it uses `DEFAULT_RPCS[anchor.chain_id]`.
+A result with `unreachable: true` means no node could answer: nothing was
+proven either way, and it must not be shown as a failed verification.
+
+### A Sellat Trace: a chain of records
+
+A trace is a job recorded step by step, where each record carries the SHA-256
+of the one before it, in the format of the IETF Internet-Draft
+[Agent Audit Trail](https://datatracker.ietf.org/doc/draft-sharif-agent-audit-trail/)
+(-09), and a close record commits to all of them. Each record has its own
+proof. Records are not signed, so a whole trace can be rewritten and closed
+again, and it verifies as a chain: what gives it away is its dates. This
+tool dates every visible record and compares each with the time the record
+states; one anchored long after that time is not VERIFIED.
+
+```console
+$ sellat-verify trace trace.json --fetch          # the chain, then every visible record's date
+$ sellat-verify trace trace.json --fetch --last   # only the record the chain ends at (faster)
+$ sellat-verify trace trace.json --proofs=./proofs
+$ sellat-verify trace trace.jsonl --offline       # the chain only, no date
+```
+
+`trace.json` is what a shared link downloads, or what `sellat trace show
+--out trace.json` saves. Every hash is recomputed here over RFC 8785 bytes.
+`--fetch` only downloads the proofs
+(`https://sellat.app/api/v2/proof/<id>.json`); each is believed because it
+matches its record and the chain, not because of where it came from, and
+every anchor of a proof is read: one the chain denies fails the record.
+With `--rpc=<url>` the node is asked which chain it serves: anchors on
+another chain are skipped and said, and a node that does not say is taken
+at its word, which the output says too.
+
+**What the date covers.** The date is the anchoring block's time of one
+record's own proof, read from the chain, and it reaches exactly as far as the
+chain binds:
+
+- a **closed** trace: the close record commits to every record's hash, so
+  every record existed no later than its date — hidden ones included;
+- an **open** trace: the last visible record, back to the last hidden record
+  before it and no further. A record its owner hid is its position and its
+  hash; what it follows cannot be checked until the trace is closed, and a
+  hidden record at the very end is tied to nothing.
+
+Each dated record's stated time (RFC 3339, with its offset) is compared
+with its block's: a record that claims a time more than five minutes after
+its own anchor fails; one anchored more than fifteen minutes after the time
+it states makes the verdict `INTACT, ANCHORED LATE`. Only a mainnet date
+(Polygon, Ethereum) counts.
+
+| Exit code | Meaning |
+| --- | --- |
+| `0` | Verified: chain intact and closed, every record dated on a mainnet and anchored within minutes of the time it states (or, with `--offline`, consistent) |
+| `1` | Verification failed: the chain, a record and its proof, or a proof and the chain disagree; or the file is not a trace |
+| `2` | Wrong usage, an unknown option included, or the file cannot be opened |
+| `3` | Not verified: no node could be reached to read the date |
+| `4` | Intact, but not a full answer: the trace is not closed, a record's proof is missing, a date is on a test network, or a record was anchored long after the time it states |
+
+What it does not show: that what the records say is true, or that the agent
+recorded everything it did. It shows what was recorded, in that order, and
+when each record existed at the latest: a version rewritten later carries
+later dates.
 
 ### Verify in CI
 
@@ -104,7 +179,9 @@ its own artifacts verify before shipping them:
     # rpc: https://…         # or pin the check to a node you control
 ```
 
-The job fails if the proof does not verify. Pair it with
+The job fails if the proof does not verify, and also (exit code `3`) when no
+node could be reached to read the chain: a pipeline should not ship on an
+unproven date. Pin `rpc:` to a node you control to make that rarer. Pair it with
 [`sellat-cli`](https://github.com/skanthemore/sellat-cli) to stamp the
 artifact in the same pipeline.
 

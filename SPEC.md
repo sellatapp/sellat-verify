@@ -85,6 +85,13 @@ SELLAT's own record time and is intentionally weaker evidence.
 Steps 1–4 are offline and prove no date. Steps 5–6 need any JSON-RPC endpoint or block explorer —
 the verifier never contacts SELLAT.
 
+A node that cannot answer (it refuses, times out, returns a JSON-RPC error or
+does not serve the block) has said nothing about the chain. A verifier should
+ask another node; when none answers, the outcome is *not verified*, which is
+distinct from *failed*: a failure needs a node that answered and disagreed
+(a different payload, block or time), or no reachable node that knows the
+transaction.
+
 ## 6. What this format does NOT claim
 
 A proof demonstrates **existence and integrity at a point in time** — not
@@ -116,3 +123,65 @@ no SELLAT involvement. `state: "submitted"` means the calendars accepted the
 digest and the Bitcoin attestation is still maturing; `"upgraded"` means the
 file already contains a Bitcoin block header attestation at
 `bitcoin_block_height`.
+
+## 8. Traces (`sellat-trace-export/1`)
+
+A trace is a chain of records, each the JSON object of the IETF
+Internet-Draft `draft-sharif-agent-audit-trail-09` (§3.1), hashed over its
+RFC 8785 (JCS) bytes. Record N carries `prev_hash` = that hash of record N-1;
+the first record (`lifecycle` / `session_start`) has none; a close record
+(`lifecycle` / `session_end`) carries `session_hash`, the SHA-256 of every
+record hash before it as raw 32-byte digests, in order. Each record is
+anchored by its own `sellat-proof/2` artifact whose `content.hash` is the
+record's hash.
+
+A shared link exports a trace as:
+
+```json
+{ "format": "sellat-trace-export/1",
+  "record_format": "draft-sharif-agent-audit-trail-09",
+  "trace_id": "…", "name": "…", "state": "open|closed",
+  "entries": [ { "record": { … }, "proof_id": "…" },
+               { "withheld": { "sequence_number": 2, "record_sha256": "…" } } ] }
+```
+
+A `withheld` entry is a record its owner hid from the link: its position and
+hash only, without a proof id. An entry is a record or a withheld hash, never
+both, and holds no key but `record`, `withheld` and `proof_id`; a record
+carries no detached `batch` member (§6.1 leaves it out of the hash, so it
+would be text no hash covers). Every record carries a random `nonce` (32 hex characters), so the hash
+of a withheld record cannot be confirmed by guessing its content.
+
+Verification (`sellat-verify trace`) follows the draft's §6.3, steps 1, 2, 4,
+5, 6, 7, 9a and 10, counting a withheld entry's hash in the chain and in
+`session_hash`, and the close record's `record_count` must equal the number
+of entries, itself included. A trace whose last entry is not a visible
+close record is reported open: the chain cannot show that no record was
+removed from its end. A record's `timestamp` must be an RFC 3339 date-time
+with its offset (`Z` or `±hh:mm`), so it reads the same in every time zone.
+
+Records are not signed. A whole trace can be rewritten and closed again, and
+it verifies as a chain; only its dates show it. So every visible record is
+dated by default, each by its own proof (`--last` dates only the record the
+chain ends at, and says so).
+
+What a date covers. The date is the anchoring block's time of the proof of
+one entry — the close record of a closed trace, the last visible record of
+an open one — and it reaches as far as the chain binds: a closed trace whole
+(the close record commits to every hash); an open one back to its last
+withheld entry and no further, because what a withheld record follows cannot
+be checked. A withheld entry after the last visible record of an open trace
+is tied to nothing, and a withheld entry is never dated on its own.
+
+Stated times. A record's `timestamp` is the recorder's clock; its block's
+time is evidence. A dated record that states a time more than five minutes
+after its own block fails. One anchored more than fifteen minutes after the
+time it states makes the verdict `INTACT, ANCHORED LATE` (exit 4): records
+written then, or a trace rewritten after the fact, look like this. Sellat
+anchors every trace record in batches of a few minutes.
+
+Networks. A date is evidence only from Polygon (137) or Ethereum (1)
+mainnet. When a proof has anchors on several networks, the earliest such
+date is used; a test network's only when there is no other, and then the
+trace is not verified.
+
