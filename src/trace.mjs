@@ -77,6 +77,14 @@ export function sessionHash(hexHashes) {
 const MANDATORY_STRINGS = ['record_id', 'timestamp', 'agent_id', 'agent_version', 'session_id', 'action_type', 'outcome', 'trust_level', 'record_phase'];
 const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
 
+/**
+ * An RFC 3339 date-time with its offset (§3.1): read the same way on every
+ * machine. `Date.parse` alone takes zone-less text in the reader's own time
+ * zone, so the verdict depended on where it ran (third review).
+ */
+const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
+const isRfc3339 = (value) => typeof value === 'string' && RFC3339.test(value) && !Number.isNaN(Date.parse(value));
+
 function hasShape(record) {
   return (
     MANDATORY_STRINGS.every((key) => typeof record[key] === 'string' && record[key] !== '') &&
@@ -84,7 +92,7 @@ function hasShape(record) {
     isObject(record.action_detail) &&
     (record.parent_record_id === null || typeof record.parent_record_id === 'string') &&
     (record.prev_hash === null || typeof record.prev_hash === 'string') &&
-    !Number.isNaN(Date.parse(record.timestamp))
+    isRfc3339(record.timestamp)
   );
 }
 
@@ -146,11 +154,20 @@ export function verifyEntries(entries) {
     // Nothing beside them but a proof id: anything else would be read as part of the trace
     // without being covered by any hash.
     if (Object.keys(entry).some((key) => !ENTRY_KEYS.has(key))) return broken(index, 'shape');
+    // A proof id is an identifier, never a place to carry text.
+    if ('proof_id' in entry && entry.proof_id !== null && typeof entry.proof_id !== 'string') return broken(index, 'shape');
 
     if (isWithheld) {
       const hidden = entry.withheld;
       if (index === 0) return broken(index, 'genesis');
-      if (!isObject(hidden) || typeof hidden.record_sha256 !== 'string' || !HEX_64.test(hidden.record_sha256)) return broken(index, 'shape');
+      if (
+        !isObject(hidden) ||
+        typeof hidden.record_sha256 !== 'string' ||
+        !HEX_64.test(hidden.record_sha256) ||
+        Object.keys(hidden).some((key) => key !== 'sequence_number' && key !== 'record_sha256')
+      ) {
+        return broken(index, 'shape');
+      }
       if (hidden.sequence_number !== index || usesSequence === false) return broken(index, 'sequence');
       withheld += 1;
       lastWithheld = index;

@@ -112,15 +112,15 @@ proven either way, and it must not be shown as a failed verification.
 A trace is a job recorded step by step, where each record carries the SHA-256
 of the one before it, in the format of the IETF Internet-Draft
 [Agent Audit Trail](https://datatracker.ietf.org/doc/draft-sharif-agent-audit-trail/)
-(-09). Each record is dated on a public network within minutes of being
-written; from then on none can be changed, removed or reordered without it
-showing — a rewritten trace verifies too, but with later dates, and this
-tool reports a record anchored long after the time it states — and a close
-record commits to all of them.
+(-09), and a close record commits to all of them. Each record has its own
+proof. Records are not signed, so a whole trace can be rewritten and closed
+again, and it verifies as a chain: what gives it away is its dates. This
+tool dates every visible record and compares each with the time the record
+states; one anchored long after that time is not VERIFIED.
 
 ```console
-$ sellat-verify trace trace.json --fetch          # the chain, then the last record's date
-$ sellat-verify trace trace.json --fetch --all    # date every visible record, each by its own proof
+$ sellat-verify trace trace.json --fetch          # the chain, then every visible record's date
+$ sellat-verify trace trace.json --fetch --last   # only the record the chain ends at (faster)
 $ sellat-verify trace trace.json --proofs=./proofs
 $ sellat-verify trace trace.jsonl --offline       # the chain only, no date
 ```
@@ -131,6 +131,9 @@ $ sellat-verify trace trace.jsonl --offline       # the chain only, no date
 (`https://sellat.app/api/v2/proof/<id>.json`); each is believed because it
 matches its record and the chain, not because of where it came from, and
 every anchor of a proof is read: one the chain denies fails the record.
+With `--rpc=<url>` the node is asked which chain it serves: anchors on
+another chain are skipped and said, and a node that does not say is taken
+at its word, which the output says too.
 
 **What the date covers.** The date is the anchoring block's time of one
 record's own proof, read from the chain, and it reaches exactly as far as the
@@ -143,21 +146,24 @@ chain binds:
   hash; what it follows cannot be checked until the trace is closed, and a
   hidden record at the very end is tied to nothing.
 
-Each dated record's stated time is compared with its block's: a record
-that claims a time after its own anchor fails; one anchored long after the
-time it states is reported. Only a mainnet date (Polygon, Ethereum) counts.
+Each dated record's stated time (RFC 3339, with its offset) is compared
+with its block's: a record that claims a time more than five minutes after
+its own anchor fails; one anchored more than fifteen minutes after the time
+it states makes the verdict `INTACT, ANCHORED LATE`. Only a mainnet date
+(Polygon, Ethereum) counts.
 
 | Exit code | Meaning |
 | --- | --- |
-| `0` | Verified: chain intact and closed, and dated (or, with `--offline`, consistent) |
-| `1` | Verification failed: the chain, a record and its proof, or a proof and the chain disagree |
-| `2` | Wrong usage, an unknown option included |
+| `0` | Verified: chain intact and closed, every record dated on a mainnet and anchored within minutes of the time it states (or, with `--offline`, consistent) |
+| `1` | Verification failed: the chain, a record and its proof, or a proof and the chain disagree; or the file is not a trace |
+| `2` | Wrong usage, an unknown option included, or the file cannot be opened |
 | `3` | Not verified: no node could be reached to read the date |
-| `4` | Intact, but not a full answer: the trace is not closed, a proof is missing (with `--all`, any visible record's), or a date is on a test network |
+| `4` | Intact, but not a full answer: the trace is not closed, a record's proof is missing, a date is on a test network, or a record was anchored long after the time it states |
 
 What it does not show: that what the records say is true, or that the agent
 recorded everything it did. It shows what was recorded, in that order, and
-that none of it changed.
+when each record existed at the latest: a version rewritten later carries
+later dates.
 
 ### Verify in CI
 

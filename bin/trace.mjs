@@ -4,11 +4,14 @@
  *   1. The chain, from the entries alone: every hash recomputed over RFC 8785
  *      bytes, and the verification procedure of the IETF draft «Agent Audit
  *      Trail» (-09) §6.3 (`src/trace.mjs`).
- *   2. The date, unless --offline: the proof (sellat-proof/2) of the entry the
- *      chain is anchored at — the close record of a closed trace, the last
- *      visible record of an open one — checked against that record's hash,
- *      then every one of its anchors read from the chain. With --all, every
- *      record that has a proof is dated, and all of them must be.
+ *   2. The dates, unless --offline: every visible record's own proof
+ *      (sellat-proof/2), checked against that record's hash, then every one
+ *      of its anchors read from the chain; each record's stated time is
+ *      compared with its block's. Records are unsigned, so a whole trace can
+ *      be rewritten and re-closed: only those dates show it, which is why
+ *      every record is dated by default (third review). --last dates only
+ *      the entry the chain is anchored at — the close record of a closed
+ *      trace, the last visible record of an open one — and says so.
  *
  * What a date covers is never more than the chain binds (`linkedFrom` …
  * `anchorIndex`): a closed trace whole; an open one back to its last hidden
@@ -26,36 +29,45 @@ import { join } from 'node:path';
 import { checkAnchorOnChain, verifyProofOffline } from '../src/verify.mjs';
 import { readTraceFile, recordHash, verifyEntries } from '../src/trace.mjs';
 
-export const TRACE_HELP = `Usage: sellat-verify trace <trace.json|trace.jsonl> [--proofs=<dir> | --fetch[=<base>]] [--all] [--offline] [--rpc=<url>]
+export const TRACE_HELP = `Usage: sellat-verify trace <trace.json|trace.jsonl> [--proofs=<dir> | --fetch[=<base>]] [--last] [--offline] [--rpc=<url>]
 
 Checks a Sellat Trace: the chain of records (each one carries the SHA-256 of
 the one before it, in the format of the IETF draft «Agent Audit Trail»), then
-the anchoring date of the record the chain ends at, read from the chain.
+the anchoring date of every visible record, read from the chain, against the
+time each record states. Records are not signed: a rewritten trace verifies
+as a chain, and only its dates show it — a record anchored long after the
+time it states is not VERIFIED.
 
   <file>          the trace.json of a shared link or of "sellat trace show --out",
                   or a .jsonl of records (which has no proof ids: chain only)
   --proofs=<dir>  the records' proofs, as <proof_id>.json
   --fetch         download them from https://sellat.app/api/v2/proof/<id>.json
-  --all           date every visible record, each by its own proof: all must be
-                  dated, on a network whose date is evidence
+  --last          date only the record the chain ends at (faster; a rewrite
+                  of earlier records then goes unseen)
+  --all           the default; kept for scripts that pass it
   --offline       the chain only: no date is proven
-  --rpc=<url>     ask only this JSON-RPC node
+  --rpc=<url>     ask only this JSON-RPC node (it is asked which chain it serves)
 
 Exit codes:
-  0  verified: chain intact and closed, and its date proven (or --offline)
-  1  verification failed
-  2  wrong usage
+  0  verified: chain intact and closed, every record dated on a mainnet,
+     none anchored long after the time it states (or --offline: consistent)
+  1  verification failed, or the file is not a trace
+  2  wrong usage, or the file cannot be opened
   3  not verified: no node could be reached to read the chain
   4  intact, but not a full answer: the trace is not closed, a proof is
-     missing, or the date is on a test network`;
+     missing, a date is on a test network, or a record was anchored long
+     after the time it states`;
 
 const DEFAULT_FETCH_BASE = 'https://sellat.app/api/v2/proof';
-const KNOWN_FLAGS = new Set(['--help', '--offline', '--all', '--fetch']);
+const KNOWN_FLAGS = new Set(['--help', '--offline', '--all', '--last', '--fetch']);
 const KNOWN_VALUES = new Set(['fetch', 'proofs', 'rpc']);
 const NETWORKS = { 1: 'Ethereum Mainnet', 137: 'Polygon Mainnet', 80002: 'Polygon Amoy TESTNET' };
 /** Networks whose date is evidence. Any other chain id, a test network included, is not. */
 const MAINNETS = new Set([1, 137]);
-const isMainnet = (chainId) => MAINNETS.has(Number(chainId));
+/** A chain id is an integer, or its decimal digits: nothing else names a network (third review). */
+const chainNumber = (chainId) =>
+  Number.isSafeInteger(chainId) ? chainId : typeof chainId === 'string' && /^[1-9]\d{0,9}$/.test(chainId) ? Number(chainId) : null;
+const isMainnet = (chainId) => MAINNETS.has(chainNumber(chainId));
 
 /** A record may state a time a little after its block's: clocks differ. Beyond this, it is impossible. */
 const CLOCK_SKEW_MS = 5 * 60 * 1000;
@@ -67,8 +79,12 @@ function duration(ms) {
   return minutes < 120 ? `${minutes} min` : `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
 }
 
-/** Proofs and nodes are other people's text: nothing they send may steer the terminal or fake a line. */
-const plain = (value) => String(value).replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').slice(0, 300);
+/**
+ * Proofs and nodes are other people's text: nothing they send may steer the
+ * terminal or fake a line — control characters, and the marks that reorder
+ * or break a line (bidirectional overrides, line and paragraph separators).
+ */
+const plain = (value) => String(value).replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\u2028\u2029]/g, ' ').slice(0, 300);
 
 function parse(args) {
   const flags = args.filter((a) => a.startsWith('--') && !a.includes('='));
@@ -85,7 +101,7 @@ function parse(args) {
     unknown,
     help: flags.includes('--help'),
     offline: flags.includes('--offline'),
-    all: flags.includes('--all'),
+    last: flags.includes('--last'),
     fetchBase: flags.includes('--fetch') ? DEFAULT_FETCH_BASE : value('fetch')?.replace(/\/+$/, ''),
     proofsDir: value('proofs'),
     rpc: value('rpc'),
@@ -115,7 +131,8 @@ async function loadProof(proofId, options) {
   } else {
     return { error: 'no proof given: pass --proofs=<dir> or --fetch' };
   }
-  return proof && typeof proof === 'object' && !Array.isArray(proof) ? { proof } : { error: `${proofId}.json is not a proof` };
+  // JSON that is not an object is not a proof at all: a failed check, not a missing one.
+  return proof && typeof proof === 'object' && !Array.isArray(proof) ? { proof } : { error: `${proofId}.json is not a proof`, invalid: true };
 }
 
 /**
@@ -145,13 +162,16 @@ async function chainIdOf(url) {
         signal: AbortSignal.timeout(15_000),
       });
       const { result } = await response.json();
-      rpcChainId = typeof result === 'string' && /^0x[0-9a-f]+$/i.test(result) ? Number.parseInt(result, 16) : null;
+      rpcChainId = typeof result === 'string' && /^0x[0-9a-f]{1,12}$/i.test(result) ? Number.parseInt(result, 16) : null;
     } catch {
       rpcChainId = null;
     }
   }
   return rpcChainId;
 }
+
+/** Said once, when the node given with --rpc did not say which chain it serves. */
+let saidUnconfirmed = false;
 
 async function dateRecordUnsafe(hash, proof, options) {
   const offline = verifyProofOffline(proof, hash);
@@ -166,8 +186,13 @@ async function dateRecordUnsafe(hash, proof, options) {
     // what the proof claims (second review, R14).
     if (options.rpc) {
       const served = await chainIdOf(options.rpc);
-      // A node that does not say (no eth_chainId) is taken at its word, as before.
-      if (served !== null && served !== Number(anchor.chain_id)) {
+      if (served === null) {
+        // Taken at its word, and said: the network name is then the proof's claim.
+        if (!saidUnconfirmed) {
+          saidUnconfirmed = true;
+          console.log(' · the node given with --rpc did not say which chain it serves: the network named below is the proof\'s claim');
+        }
+      } else if (served !== chainNumber(anchor.chain_id)) {
         unreachable += 1;
         otherChain = `the node given with --rpc serves chain ${served}, this anchor is on chain ${plain(anchor.chain_id)}`;
         continue;
@@ -197,7 +222,10 @@ async function dateRecordUnsafe(hash, proof, options) {
   return { state: 'dated', ...confirmed[0] };
 }
 
-const network = (chainId) => NETWORKS[chainId] ?? `chain ${plain(chainId)}`;
+const network = (chainId) => {
+  const number = chainNumber(chainId);
+  return number !== null && Object.hasOwn(NETWORKS, number) ? NETWORKS[number] : `chain ${plain(chainId)}`;
+};
 
 export async function runTrace(args) {
   const options = parse(args);
@@ -213,10 +241,18 @@ export async function runTrace(args) {
 
   let entries;
   let proofIds;
+  let raw;
   try {
-    ({ entries, proofIds } = readTraceFile(await readFile(options.file, 'utf8')));
+    raw = await readFile(options.file, 'utf8');
   } catch (error) {
-    console.log(` ✗ could not read ${plain(options.file)}: ${plain(error.message)}`);
+    // A file that cannot be opened is a usage error, as in `sellat trace verify` (third review).
+    console.log(` ✗ could not open ${plain(options.file)}: ${plain(error.code ?? error.message)}`);
+    return 2;
+  }
+  try {
+    ({ entries, proofIds } = readTraceFile(raw));
+  } catch (error) {
+    console.log(` ✗ ${plain(options.file)} is not a trace: ${plain(error.message)}`);
     return 1;
   }
 
@@ -246,12 +282,13 @@ export async function runTrace(args) {
   }
 
   const hashOf = (index) => ('withheld' in entries[index] ? entries[index].withheld.record_sha256 : recordHash(entries[index].record));
-  // --all: every visible record, each with its own proof, and the anchor. A hidden entry is not
-  // dated on its own — a closed trace covers it, an open one may not — and a record whose proof id is
-  // missing from the file is counted as not dated, never skipped (second review, R7).
-  const targets = options.all
-    ? entries.map((_, index) => index).filter((index) => index === chain.anchorIndex || 'record' in entries[index])
-    : [chain.anchorIndex];
+  // Every visible record, each with its own proof, and the anchor — unless --last. A hidden entry is
+  // not dated on its own (a closed trace covers it, an open one may not), and a record whose proof id
+  // is missing from the file is counted as not dated, never skipped (second review, R7).
+  const targets = options.last
+    ? [chain.anchorIndex]
+    : entries.map((_, index) => index).filter((index) => index === chain.anchorIndex || 'record' in entries[index]);
+  let late = 0;
   const dated = new Map();
   let failed = false;
   let unreachable = 0;
@@ -266,8 +303,13 @@ export async function runTrace(args) {
     }
     const loaded = await loadProof(proofIds[index], options);
     if (!loaded.proof) {
-      missing += 1;
-      console.log(` ? ${label} ${loaded.error}`);
+      if (loaded.invalid) {
+        failed = true;
+        console.log(` ✗ ${label} ${loaded.error}`);
+      } else {
+        missing += 1;
+        console.log(` ? ${label} ${loaded.error}`);
+      }
       continue;
     }
     const result = await dateRecord(hashOf(index), loaded.proof, options);
@@ -289,7 +331,8 @@ export async function runTrace(args) {
           failed = true;
           console.log(` ✗ ${''.padEnd(22)} it states ${plain(entries[index].record.timestamp)}, ${duration(stated - block)} after its own anchor`);
         } else if (block - stated > LATE_ANCHOR_MS) {
-          console.log(` · ${''.padEnd(22)} anchored ${duration(block - stated)} after the time it states (${plain(entries[index].record.timestamp)})`);
+          late += 1;
+          console.log(` ? ${''.padEnd(22)} anchored ${duration(block - stated)} after the time it states (${plain(entries[index].record.timestamp)})`);
         }
       }
     }
@@ -315,10 +358,19 @@ export async function runTrace(args) {
     console.log(`\nINTACT, DATED ON A TEST NETWORK — ${when}. ${offNetwork > 1 ? `${offNetwork} dates come from a network` : 'A date from a network'} whose date is not evidence.`);
     return 4;
   }
+  if (late) {
+    // A trace rewritten after the fact verifies as a chain; its dates are what give it away.
+    console.log(`\nINTACT, ANCHORED LATE — ${when}. ${late === 1 ? '1 record was' : `${late} records were`} anchored long after the time ${late === 1 ? 'it states' : 'they state'}: records written then, or a trace rewritten after the fact, look like this.`);
+    return 4;
+  }
   if (!closed) {
     console.log(`\nINTACT BUT OPEN — ${when}. Without a close record nobody can tell whether records are missing at the end${untied ? `, and ${untied} entries are not tied to that date` : ''}.`);
     return 4;
   }
-  console.log(`\nVERIFIED — the chain is intact and closed, and ${when}.`);
+  if (options.last) {
+    console.log(`\nVERIFIED (last record only) — the chain is intact and closed, and ${when}. Only that record was dated: run without --last to compare every record's stated time with its anchor.`);
+    return 0;
+  }
+  console.log(`\nVERIFIED — the chain is intact and closed, ${when}, and every record was anchored within minutes of the time it states.`);
   return 0;
 }

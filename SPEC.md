@@ -154,8 +154,16 @@ of a withheld record cannot be confirmed by guessing its content.
 
 Verification (`sellat-verify trace`) follows the draft's §6.3, steps 1, 2, 4,
 5, 6, 7, 9a and 10, counting a withheld entry's hash in the chain and in
-`session_hash`. A trace whose last entry is not a visible close record is
-reported open: the chain cannot show that no record was removed from its end.
+`session_hash`, and the close record's `record_count` must equal the number
+of entries, itself included. A trace whose last entry is not a visible
+close record is reported open: the chain cannot show that no record was
+removed from its end. A record's `timestamp` must be an RFC 3339 date-time
+with its offset (`Z` or `±hh:mm`), so it reads the same in every time zone.
+
+Records are not signed. A whole trace can be rewritten and closed again, and
+it verifies as a chain; only its dates show it. So every visible record is
+dated by default, each by its own proof (`--last` dates only the record the
+chain ends at, and says so).
 
 What a date covers. The date is the anchoring block's time of the proof of
 one entry — the close record of a closed trace, the last visible record of
@@ -168,8 +176,9 @@ is tied to nothing, and a withheld entry is never dated on its own.
 Stated times. A record's `timestamp` is the recorder's clock; its block's
 time is evidence. A dated record that states a time more than five minutes
 after its own block fails. One anchored more than fifteen minutes after the
-time it states is reported, not failed: the gap depends on how often the
-recorder anchors.
+time it states makes the verdict `INTACT, ANCHORED LATE` (exit 4): records
+written then, or a trace rewritten after the fact, look like this. Sellat
+anchors every trace record in batches of a few minutes.
 
 Networks. A date is evidence only from Polygon (137) or Ethereum (1)
 mainnet. When a proof has anchors on several networks, the earliest such

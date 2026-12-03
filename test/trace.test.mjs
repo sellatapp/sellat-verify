@@ -149,11 +149,20 @@ test('an entry that carries both a record and a withheld hash is refused: the re
 test('a closed trace, its close record proven on the chain: VERIFIED, exit 0', async () => {
   const dir = scratch();
   const list = records();
-  const file = write(dir, visible(list), { 4: anchoredProof(proofId(4), recordHash(list[4]), '2026-12-02T08:05:00.000Z') });
+  const file = write(dir, visible(list));
+  allDated(dir, list, (index) => `2026-12-02T08:0${index + 1}:00.000Z`);
   const out = await run(file, `--proofs=${path.join(dir, 'proofs')}`, `--rpc=${rpc}`);
   assert.equal(out.status, 0, out.stdout);
-  assert.match(out.stdout, /VERIFIED — the chain is intact and closed, and every record in it existed no later than 2026-12-02T08:05:00.000Z/);
+  assert.match(out.stdout, /VERIFIED — the chain is intact and closed, every record in it existed no later than 2026-12-02T08:05:00.000Z/);
+  assert.match(out.stdout, /every record was anchored within minutes of the time it states/);
+  assert.equal((out.stdout.match(/ ✓ entry \d/g) ?? []).length, 5);
   assert.match(out.stdout, /Polygon Mainnet/);
+
+  // --last dates the close record alone, and says so.
+  const last = await run(file, `--proofs=${path.join(dir, 'proofs')}`, `--rpc=${rpc}`, '--last');
+  assert.equal(last.status, 0, last.stdout);
+  assert.match(last.stdout, /VERIFIED \(last record only\)/);
+  assert.equal((last.stdout.match(/ ✓ entry \d/g) ?? []).length, 1);
 });
 
 test('a hidden record in a closed trace is covered by the close record', async () => {
@@ -162,7 +171,7 @@ test('a hidden record in a closed trace is covered by the close record', async (
   const entries = visible(list);
   entries[2] = { withheld: { sequence_number: 2, record_sha256: recordHash(list[2]) } };
   const file = write(dir, entries, { 4: anchoredProof(proofId(4), recordHash(list[4]), '2026-12-02T08:05:00.000Z') });
-  const out = await run(file, `--proofs=${path.join(dir, 'proofs')}`, `--rpc=${rpc}`);
+  const out = await run(file, `--proofs=${path.join(dir, 'proofs')}`, `--rpc=${rpc}`, '--last');
   assert.equal(out.status, 0, out.stdout);
   assert.match(out.stdout, /1 hidden by the owner/);
 });
@@ -189,7 +198,7 @@ test('an open trace with a hidden record in the middle is dated only from that r
   const entries = visible(list);
   entries[2] = { withheld: { sequence_number: 2, record_sha256: recordHash(list[2]) } };
   const file = write(dir, entries, { 3: anchoredProof(proofId(3), recordHash(list[3]), '2026-12-02T08:03:00.000Z') });
-  const out = await run(file, `--proofs=${path.join(dir, 'proofs')}`, `--rpc=${rpc}`);
+  const out = await run(file, `--proofs=${path.join(dir, 'proofs')}`, `--rpc=${rpc}`, '--last');
   assert.equal(out.status, 4, out.stdout);
   assert.match(out.stdout, /INTACT BUT OPEN — its records 2–3 existed no later than 2026-12-02T08:03:00.000Z/);
   assert.match(out.stdout, /2 entries are not tied to that date/);
@@ -237,7 +246,7 @@ test('a date on a test network is said to be one, and is not a full answer', asy
   const dir = scratch();
   const list = records();
   const file = write(dir, visible(list), { 4: anchoredProof(proofId(4), recordHash(list[4]), '2026-12-02T08:05:00.000Z', { chainId: 80002 }) });
-  const out = await run(file, `--proofs=${path.join(dir, 'proofs')}`, `--rpc=${rpc}`);
+  const out = await run(file, `--proofs=${path.join(dir, 'proofs')}`, `--rpc=${rpc}`, '--last');
   assert.equal(out.status, 4, out.stdout);
   assert.match(out.stdout, /TEST NETWORK/);
 });
@@ -246,7 +255,7 @@ test('an unreachable node is exit 3, never a failure; a missing proof is exit 4'
   const dir = scratch();
   const list = records();
   const file = write(dir, visible(list), { 4: anchoredProof(proofId(4), recordHash(list[4]), '2026-12-02T08:05:00.000Z') });
-  const down = await run(file, `--proofs=${path.join(dir, 'proofs')}`, '--rpc=http://127.0.0.1:9');
+  const down = await run(file, `--proofs=${path.join(dir, 'proofs')}`, '--rpc=http://127.0.0.1:9', '--last');
   assert.equal(down.status, 3, down.stdout);
   assert.match(down.stdout, /NOT VERIFIED/);
   const none = await run(write(scratch(), visible(list)));
@@ -283,7 +292,7 @@ test('src/trace.mjs is the same file in sellat-cli and sellat-verify', async () 
   const { createHash } = await import('node:crypto');
   const { readFileSync } = await import('node:fs');
   const source = readFileSync(new URL('../src/trace.mjs', import.meta.url));
-  assert.equal(createHash('sha256').update(source).digest('hex'), 'ead41d737701961f224c19c0e36309324b8485797917ad8216200c870e171a2e');
+  assert.equal(createHash('sha256').update(source).digest('hex'), 'f30c8ecde2160ab70a568f0c708534460d3626f8c04724f72c0b52ea8adf8f9c');
 });
 
 // --- Second independent review (2026-12-02) -------------------------------------
@@ -341,8 +350,10 @@ test('a record that states a time after its own anchor fails; one anchored long 
   const lateFile = write(late, visible(list));
   allDated(late, list, () => '2026-12-02T11:30:00.000Z');
   const slow = await run(lateFile, `--proofs=${path.join(late, 'proofs')}`, `--rpc=${rpc}`);
-  assert.equal(slow.status, 0, slow.stdout);
+  // A rewritten trace looks like this: never VERIFIED (third review).
+  assert.equal(slow.status, 4, slow.stdout);
   assert.match(slow.stdout, /anchored 3 h 30 min after the time it states/);
+  assert.match(slow.stdout, /INTACT, ANCHORED LATE/);
 });
 
 test('a mainnet anchor is the date even when a test-network anchor is earlier', async () => {
@@ -354,7 +365,7 @@ test('a mainnet anchor is the date even when a test-network anchor is earlier', 
   main.anchors.push({ ...test.anchors[0], payload: main.anchors[0].payload });
   chain.set(test.anchors[0].tx_hash, { ...chain.get(test.anchors[0].tx_hash), payload: main.anchors[0].payload });
   writeFileSync(path.join(dir, 'proofs', `${proofId(4)}.json`), JSON.stringify(main));
-  const out = await run(file, `--proofs=${path.join(dir, 'proofs')}`, `--rpc=${rpc}`);
+  const out = await run(file, `--proofs=${path.join(dir, 'proofs')}`, `--rpc=${rpc}`, '--last');
   assert.equal(out.status, 0, out.stdout);
   assert.match(out.stdout, /08:06:00.000Z · Polygon Mainnet/);
 });
@@ -375,7 +386,7 @@ test('a node given with --rpc that serves another chain dates nothing; a malform
   const file = write(dir, visible(list), { 4: anchoredProof(proofId(4), recordHash(list[4]), '2026-12-02T08:05:00.000Z') });
   servedChainId = '0x13882';
   try {
-    const out = await run(file, `--proofs=${path.join(dir, 'proofs')}`, `--rpc=${rpc}`);
+    const out = await run(file, `--proofs=${path.join(dir, 'proofs')}`, `--rpc=${rpc}`, '--last');
     assert.equal(out.status, 3, out.stdout);
     assert.match(out.stdout, /serves chain 80002, this anchor is on chain 137/);
   } finally {
@@ -386,7 +397,7 @@ test('a node given with --rpc that serves another chain dates nothing; a malform
   const proof = anchoredProof(proofId(4), recordHash(list[4]), '2026-12-02T08:05:00.000Z');
   proof.merkle.path = [null];
   const brokenFile = write(broken, visible(list), { 4: proof });
-  const out = await run(brokenFile, `--proofs=${path.join(broken, 'proofs')}`, `--rpc=${rpc}`);
+  const out = await run(brokenFile, `--proofs=${path.join(broken, 'proofs')}`, `--rpc=${rpc}`, '--last');
   assert.equal(out.status, 1, out.stdout);
   assert.doesNotMatch(out.stdout, /at .*\.mjs:\d+/);
 });
@@ -396,5 +407,55 @@ test('a close record that counts the wrong number of records is refused', () => 
   const close = { ...list[4], action_detail: { ...list[4].action_detail, record_count: 999 } };
   const entries = [...list.slice(0, 4), close].map((record) => ({ record }));
   assert.deepEqual(verifyEntries(entries).firstBroken, { index: 4, problem: 'close' });
+});
+
+// --- Third independent review (2026-12-03) --------------------------------------
+
+test('a rewritten trace is not VERIFIED by default: its records were anchored long after the time they state', async () => {
+  const dir = scratch();
+  const list = records();
+  const file = write(dir, visible(list));
+  // Every record states 2026-12-02 08:00; every anchor is a month later, as a rewrite would be.
+  allDated(dir, list, (index) => `2027-01-02T08:0${index}:00.000Z`);
+  const out = await run(file, `--proofs=${path.join(dir, 'proofs')}`, `--rpc=${rpc}`);
+  assert.equal(out.status, 4, out.stdout);
+  assert.match(out.stdout, /INTACT, ANCHORED LATE/);
+  assert.match(out.stdout, /5 records were anchored long after/);
+});
+
+test('a timestamp without an offset is refused, so the verdict is the same in every time zone', () => {
+  const list = records();
+  const zoneless = { ...list[1], timestamp: '2026-12-02T08:00:01' };
+  assert.equal(verifyRecords([list[0], zoneless]).firstBroken.problem, 'shape');
+  const offset = { ...list[1], timestamp: '2026-12-02T09:00:01+01:00' };
+  assert.notEqual(verifyRecords([list[0], offset]).firstBroken?.problem, 'shape');
+});
+
+test('a node that does not say its chain is named as such; a chain id that is not a number names no mainnet', async () => {
+  const dir = scratch();
+  const list = records();
+  const proof = anchoredProof(proofId(4), recordHash(list[4]), '2026-12-02T08:05:00.000Z');
+  const file = write(dir, visible(list), { 4: proof });
+  const out = await run(file, `--proofs=${path.join(dir, 'proofs')}`, `--rpc=${rpc}`, '--last');
+  assert.match(out.stdout, /did not say which chain it serves/);
+
+  proof.anchors[0].chain_id = 'constructor';
+  writeFileSync(path.join(dir, 'proofs', `${proofId(4)}.json`), JSON.stringify(proof));
+  const odd = await run(file, `--proofs=${path.join(dir, 'proofs')}`, `--rpc=${rpc}`, '--last');
+  assert.notEqual(odd.status, 0, odd.stdout);
+  assert.doesNotMatch(odd.stdout, /native code/);
+});
+
+test('a file that cannot be opened is 2; a file that is not a trace is 1; a proof that is not an object fails', async () => {
+  assert.equal((await run('/nowhere/trace.json')).status, 2);
+  const dir = scratch();
+  const junk = path.join(dir, 'junk.json');
+  writeFileSync(junk, 'not json');
+  assert.equal((await run(junk, '--offline')).status, 1);
+  const list = records();
+  const file = write(dir, visible(list));
+  writeFileSync(path.join(dir, 'proofs', `${proofId(4)}.json`), '[1, 2]');
+  const out = await run(file, `--proofs=${path.join(dir, 'proofs')}`, `--rpc=${rpc}`, '--last');
+  assert.equal(out.status, 1, out.stdout);
 });
 
