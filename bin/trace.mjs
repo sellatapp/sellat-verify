@@ -39,6 +39,7 @@ as a chain, and only its dates show it — a record anchored long after the
 time it states is not VERIFIED.
 
   <file>          the trace.json of a shared link or of "sellat trace show --out",
+                  the saved answer of GET /api/v2/traces/{id} (the whole trace),
                   or a .jsonl of records (which has no proof ids: chain only)
   --proofs=<dir>  the records' proofs, as <proof_id>.json
   --fetch         download them from https://sellat.app/api/v2/proof/<id>.json
@@ -123,7 +124,8 @@ async function loadProof(proofId, options) {
     try {
       // A server that never answers must not hang the check.
       const response = await fetch(`${options.fetchBase}/${proofId}.json`, { signal: AbortSignal.timeout(20_000) });
-      if (!response.ok) return { error: `HTTP ${response.status} for ${proofId}.json${response.status === 425 || response.status === 202 ? ' (not anchored yet)' : ''}` };
+      if (response.status === 425 || response.status === 202) return { error: `${proofId}.json: not anchored yet`, notYet: true };
+      if (!response.ok) return { error: `HTTP ${response.status} for ${proofId}.json` };
       proof = await response.json();
     } catch (error) {
       return { error: `could not download ${proofId}.json: ${plain(error.message)}` };
@@ -289,6 +291,7 @@ export async function runTrace(args) {
     ? [chain.anchorIndex]
     : entries.map((_, index) => index).filter((index) => index === chain.anchorIndex || 'record' in entries[index]);
   let late = 0;
+  let notYet = 0;
   const dated = new Map();
   let failed = false;
   let unreachable = 0;
@@ -308,6 +311,7 @@ export async function runTrace(args) {
         console.log(` ✗ ${label} ${loaded.error}`);
       } else {
         missing += 1;
+        if (loaded.notYet) notYet += 1;
         console.log(` ? ${label} ${loaded.error}`);
       }
       continue;
@@ -347,6 +351,11 @@ export async function runTrace(args) {
     if (unreachable > 0 && missing === 0) {
       console.log('\nNOT VERIFIED — the chain holds, but no node could be reached to read every date. Retry, or pass --rpc=<url>.');
       return 3;
+    }
+    if (notYet > 0 && notYet === missing && unreachable === 0) {
+      // Not a failure and not a missing file: the records are waiting for their batch.
+      console.log(`\nINTACT, NOT ANCHORED YET — the chain holds; ${notYet === 1 ? '1 record is' : `${notYet} records are`} still waiting for its anchor. Run this again in a few minutes.`);
+      return 4;
     }
     console.log(`\nINTACT, NOT DATED — the chain holds, but ${missing} proof(s) could not be checked. Pass --proofs=<dir> or --fetch, with a trace.json that carries proof ids.`);
     return 4;

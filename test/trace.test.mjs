@@ -292,7 +292,7 @@ test('src/trace.mjs is the same file in sellat-cli and sellat-verify', async () 
   const { createHash } = await import('node:crypto');
   const { readFileSync } = await import('node:fs');
   const source = readFileSync(new URL('../src/trace.mjs', import.meta.url));
-  assert.equal(createHash('sha256').update(source).digest('hex'), 'f30c8ecde2160ab70a568f0c708534460d3626f8c04724f72c0b52ea8adf8f9c');
+  assert.equal(createHash('sha256').update(source).digest('hex'), '3c48aea769e0fdbf16dd79c37add9c2ee51c76b0c5e5f4814e6f77282a22a375');
 });
 
 // --- Second independent review (2026-12-02) -------------------------------------
@@ -457,5 +457,40 @@ test('a file that cannot be opened is 2; a file that is not a trace is 1; a proo
   writeFileSync(path.join(dir, 'proofs', `${proofId(4)}.json`), '[1, 2]');
   const out = await run(file, `--proofs=${path.join(dir, 'proofs')}`, `--rpc=${rpc}`, '--last');
   assert.equal(out.status, 1, out.stdout);
+});
+
+// --- Outside agents on staging (2026-12-03) --------------------------------------
+
+test('reads the saved answer of GET /traces/{id}, and refuses one page of a longer trace', async () => {
+  const list = records();
+  const rows = list.map((record, sequence) => ({ sequence, record, record_sha256: recordHash(record), proof_id: proofId(sequence) }));
+  const dir = scratch();
+  const whole = path.join(dir, 'api.json');
+  writeFileSync(whole, JSON.stringify({ id: 't', state: 'closed', records: rows.length, record_list: rows, next_from: null }));
+  const offline = await run(whole, '--offline');
+  assert.equal(offline.status, 0, offline.stdout);
+  const page = path.join(dir, 'page.json');
+  writeFileSync(page, JSON.stringify({ id: 't', state: 'closed', records: rows.length, record_list: rows.slice(0, 2), next_from: 2 }));
+  const cut = await run(page, '--offline');
+  assert.equal(cut.status, 1, cut.stdout);
+  assert.match(cut.stdout, /one page of the trace/);
+});
+
+test('records still waiting for their batch are «not anchored yet», not a missing proof', async () => {
+  const server = createServer((request, response) => {
+    response.statusCode = 202;
+    response.setHeader('content-type', 'application/json');
+    response.end(JSON.stringify({ state: 'queued' }));
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const file = write(scratch(), visible(records()));
+    const out = await run(file, `--fetch=http://127.0.0.1:${server.address().port}`, `--rpc=${rpc}`);
+    assert.equal(out.status, 4, out.stdout);
+    assert.match(out.stdout, /INTACT, NOT ANCHORED YET/);
+    assert.match(out.stdout, /Run this again in a few minutes/);
+  } finally {
+    server.close();
+  }
 });
 

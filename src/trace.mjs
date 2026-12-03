@@ -322,6 +322,21 @@ export function readTraceFile(raw) {
       proofIds: whole.entries.map((entry) => (isObject(entry) && typeof entry.proof_id === 'string' ? entry.proof_id : null)),
     };
   }
+  // The answer of `GET /api/v2/traces/{id}`, saved as it came: an agent that has no CLI can hand
+  // that over too (third test with outside agents, 2026-12-03). Only a whole trace: one page of a
+  // longer one would look like a trace cut at the end.
+  if (isObject(whole) && Array.isArray(whole.record_list)) {
+    if (whole.next_from !== null && whole.next_from !== undefined) {
+      throw new Error('this is one page of the trace: read it whole (?limit=500, then next_from) or save it with "sellat trace show --out"');
+    }
+    if (typeof whole.records === 'number' && whole.records !== whole.record_list.length) {
+      throw new Error(`this page holds ${whole.record_list.length} of ${whole.records} records: read the trace from from=0`);
+    }
+    return {
+      entries: whole.record_list.map((row) => (isObject(row) ? { record: row.record } : row)),
+      proofIds: whole.record_list.map((row) => (isObject(row) && typeof row.proof_id === 'string' ? row.proof_id : null)),
+    };
+  }
   const records = fromJsonl(text);
   return { entries: records.map((record) => ({ record })), proofIds: records.map(() => null) };
 }
