@@ -1,0 +1,207 @@
+{
+  "about": "A real trace recorded on staging on 2026-12-04 and signed, record by record, by the staging key in Scaleway Key Manager (HSM). Kept so every verifier keeps accepting what the key service really produces. Verified that day with the draft's reference library (aat-mcp 0.1.0): see tests/trace/interop/reference-check.py.",
+  "signer_kid": "y4KXCPqQFR4is1UHWvdkPq0-0c7aiTqMiI1h8bQpK2o",
+  "records": [
+    {
+      "action_detail": {
+        "event": "session_start",
+        "new_state": "active",
+        "recording_component_id": "https://staging.sellat.app",
+        "recording_mode": "independent"
+      },
+      "action_type": "lifecycle",
+      "agent_id": "urn:agent:signing-test",
+      "agent_version": "1.0.0",
+      "nonce": "53a62e9f719267317c07c517122625ec",
+      "outcome": "success",
+      "parent_record_id": null,
+      "prev_hash": null,
+      "principal": {
+        "authority_ref": null,
+        "principal_id": "urn:sellat:account:d09792086f5465cab8f91bbb2a03e7dd",
+        "principal_type": "organization"
+      },
+      "record_id": "a7a8691e-727c-4c4e-a729-e677cc3ae1b3",
+      "record_phase": "concurrent",
+      "recording_component": "https://staging.sellat.app",
+      "sequence_number": 0,
+      "session_id": "416d6195-726e-493b-82a9-2c1710f9a681",
+      "sig_alg": "ES256",
+      "signature": "v1LlFmxN98D8Z28B7cINRIK1CupRiJQv86vqAYGac5ElGZ5W1G6BNTPcg99pBbRtcAeslL9Mp4qsvFfTnyqqFw",
+      "signer_kid": "y4KXCPqQFR4is1UHWvdkPq0-0c7aiTqMiI1h8bQpK2o",
+      "timestamp": "2026-12-04T12:12:37.593Z",
+      "trust_level": "L0"
+    },
+    {
+      "action_detail": {
+        "decision_type": "signing_test",
+        "summary": "Step 1 of the signing test."
+      },
+      "action_type": "decision",
+      "agent_id": "urn:agent:signing-test",
+      "agent_version": "1.0.0",
+      "nonce": "d4fa32a76fff6d7d1ef1257ff06599fb",
+      "outcome": "success",
+      "parent_record_id": "a7a8691e-727c-4c4e-a729-e677cc3ae1b3",
+      "prev_hash": "1971748d30660c7bb961af62307155815fbe595d8a84e9cc2d146436b6616a10",
+      "principal": {
+        "authority_ref": null,
+        "principal_id": "urn:sellat:account:d09792086f5465cab8f91bbb2a03e7dd",
+        "principal_type": "organization"
+      },
+      "record_id": "d1c7fdc0-809b-4e5f-9568-665293ee6882",
+      "record_phase": "post_execution",
+      "recording_component": "https://staging.sellat.app",
+      "sequence_number": 1,
+      "session_id": "416d6195-726e-493b-82a9-2c1710f9a681",
+      "sig_alg": "ES256",
+      "signature": "dJzMe4Q3Ka3wIyCSQDG4yWIsL4K7ycYkbAdlenXV8WhYEXeylaXRME3nKP1vEFMRBGm74kGZQ4_p9JjPVLV9GQ",
+      "signer_kid": "y4KXCPqQFR4is1UHWvdkPq0-0c7aiTqMiI1h8bQpK2o",
+      "timestamp": "2026-12-04T12:12:38.035Z",
+      "trust_level": "L0"
+    },
+    {
+      "action_detail": {
+        "decision_type": "signing_test",
+        "summary": "Step 2 of the signing test."
+      },
+      "action_type": "decision",
+      "agent_id": "urn:agent:signing-test",
+      "agent_version": "1.0.0",
+      "nonce": "1a48c8136846e69e529b956a42d150a6",
+      "outcome": "success",
+      "parent_record_id": "d1c7fdc0-809b-4e5f-9568-665293ee6882",
+      "prev_hash": "0d4ae9723f4a3680389023cfb1384c0e934ee5bb07fde2dc465a7d599b5d8e3c",
+      "principal": {
+        "authority_ref": null,
+        "principal_id": "urn:sellat:account:d09792086f5465cab8f91bbb2a03e7dd",
+        "principal_type": "organization"
+      },
+      "record_id": "d58071c5-8c9d-429c-a6c7-951653e0f55f",
+      "record_phase": "post_execution",
+      "recording_component": "https://staging.sellat.app",
+      "sequence_number": 2,
+      "session_id": "416d6195-726e-493b-82a9-2c1710f9a681",
+      "sig_alg": "ES256",
+      "signature": "cCW4mTsk0H3xn9V-7Udok9z54VDFETbf0k8wp51si8sfVpxsO1-IpDwi85f9x4kD0CbZKUnhXlLb0U7TGFrRsg",
+      "signer_kid": "y4KXCPqQFR4is1UHWvdkPq0-0c7aiTqMiI1h8bQpK2o",
+      "timestamp": "2026-12-04T12:12:38.219Z",
+      "trust_level": "L0"
+    },
+    {
+      "action_detail": {
+        "decision_type": "signing_test",
+        "summary": "Step 3 of the signing test."
+      },
+      "action_type": "decision",
+      "agent_id": "urn:agent:signing-test",
+      "agent_version": "1.0.0",
+      "nonce": "33f9ca944b9024d496f6c0db205c2d9f",
+      "outcome": "success",
+      "parent_record_id": "d58071c5-8c9d-429c-a6c7-951653e0f55f",
+      "prev_hash": "cc3586dc411d173b0fdaaeecf5f08e39ffa9fe56298457ede926d3d66c764230",
+      "principal": {
+        "authority_ref": null,
+        "principal_id": "urn:sellat:account:d09792086f5465cab8f91bbb2a03e7dd",
+        "principal_type": "organization"
+      },
+      "record_id": "05aed456-fc97-426b-a567-8df5693cae46",
+      "record_phase": "post_execution",
+      "recording_component": "https://staging.sellat.app",
+      "sequence_number": 3,
+      "session_id": "416d6195-726e-493b-82a9-2c1710f9a681",
+      "sig_alg": "ES256",
+      "signature": "QHIaTF3t_GCxqCoQ1HIYWU8Bgfz0GD3QbqvhT5MhkS4s9aTpInHzF4ZdndXtN2EF8kg_6mPDJEN0P61C2ZjzXQ",
+      "signer_kid": "y4KXCPqQFR4is1UHWvdkPq0-0c7aiTqMiI1h8bQpK2o",
+      "timestamp": "2026-12-04T12:12:38.373Z",
+      "trust_level": "L0"
+    },
+    {
+      "action_detail": {
+        "decision_type": "signing_test",
+        "summary": "Step 4 of the signing test."
+      },
+      "action_type": "decision",
+      "agent_id": "urn:agent:signing-test",
+      "agent_version": "1.0.0",
+      "nonce": "77eea054a3d2de2770578f48c5e3fcdb",
+      "outcome": "success",
+      "parent_record_id": "05aed456-fc97-426b-a567-8df5693cae46",
+      "prev_hash": "bfea8ee56e1b11eb4d4829a7f14e917d9c3b40a43952fc287e06a7f82c438e80",
+      "principal": {
+        "authority_ref": null,
+        "principal_id": "urn:sellat:account:d09792086f5465cab8f91bbb2a03e7dd",
+        "principal_type": "organization"
+      },
+      "record_id": "fc6c2c32-43a5-48c7-9f83-79f607820145",
+      "record_phase": "post_execution",
+      "recording_component": "https://staging.sellat.app",
+      "sequence_number": 4,
+      "session_id": "416d6195-726e-493b-82a9-2c1710f9a681",
+      "sig_alg": "ES256",
+      "signature": "3YS8YeK2I5uMFD8164jKYbleM1i-j4r3JkariPQ_7R4BLKGTkdHYQ86ZVo-wUZTGVz7zzex2jkkU69khHEzXSQ",
+      "signer_kid": "y4KXCPqQFR4is1UHWvdkPq0-0c7aiTqMiI1h8bQpK2o",
+      "timestamp": "2026-12-04T12:12:38.607Z",
+      "trust_level": "L0"
+    },
+    {
+      "action_detail": {
+        "decision_type": "signing_test",
+        "summary": "Step 5 of the signing test."
+      },
+      "action_type": "decision",
+      "agent_id": "urn:agent:signing-test",
+      "agent_version": "1.0.0",
+      "nonce": "8cb428740c7bd5785869fedecd7a7833",
+      "outcome": "success",
+      "parent_record_id": "fc6c2c32-43a5-48c7-9f83-79f607820145",
+      "prev_hash": "bd6f8b5e263e17f6501c367dc56be5a55b5b3b42fdcd2c5fe8053d6b2a6ca82a",
+      "principal": {
+        "authority_ref": null,
+        "principal_id": "urn:sellat:account:d09792086f5465cab8f91bbb2a03e7dd",
+        "principal_type": "organization"
+      },
+      "record_id": "a31b5975-b528-4f92-8235-cdee86058fec",
+      "record_phase": "post_execution",
+      "recording_component": "https://staging.sellat.app",
+      "sequence_number": 5,
+      "session_id": "416d6195-726e-493b-82a9-2c1710f9a681",
+      "sig_alg": "ES256",
+      "signature": "5F0aNYluUY9IaowDWJT0YJKSmucx6jkY6HHl9KqRGhd1dqZiOCjhUkeJKfoc0EsXJP6vCEwxsRaC2ILQNsxqdA",
+      "signer_kid": "y4KXCPqQFR4is1UHWvdkPq0-0c7aiTqMiI1h8bQpK2o",
+      "timestamp": "2026-12-04T12:12:38.785Z",
+      "trust_level": "L0"
+    },
+    {
+      "action_detail": {
+        "duration_ms": 1480,
+        "event": "session_end",
+        "new_state": "closed",
+        "record_count": 7,
+        "session_hash": "a8497d3c022f8f1a0ee95fb2906e2ecee824f15bef151af6c8db8b1c4cf5f344"
+      },
+      "action_type": "lifecycle",
+      "agent_id": "urn:agent:signing-test",
+      "agent_version": "1.0.0",
+      "nonce": "9d14db243b3f9571d61fb72c6046bbe6",
+      "outcome": "success",
+      "parent_record_id": "a31b5975-b528-4f92-8235-cdee86058fec",
+      "prev_hash": "eb1718c929ab09a6e7567c8d9dcc2a8af9e0c0d32322d19d332f679b8cc65d9c",
+      "principal": {
+        "authority_ref": null,
+        "principal_id": "urn:sellat:account:d09792086f5465cab8f91bbb2a03e7dd",
+        "principal_type": "organization"
+      },
+      "record_id": "fdf285ff-7d04-4841-82e0-10ded170086a",
+      "record_phase": "post_execution",
+      "recording_component": "https://staging.sellat.app",
+      "sequence_number": 6,
+      "session_id": "416d6195-726e-493b-82a9-2c1710f9a681",
+      "sig_alg": "ES256",
+      "signature": "TXaBDAOQyenbgi2Bf6G2ecVDQZgeiVf3yUcui8Eua-VWrcmDf-Xb7fTSHJEIYuc9KNPcAvP22sBPaF7w1MAZ6w",
+      "signer_kid": "y4KXCPqQFR4is1UHWvdkPq0-0c7aiTqMiI1h8bQpK2o",
+      "timestamp": "2026-12-04T12:12:39.073Z",
+      "trust_level": "L0"
+    }
+  ]
+}
