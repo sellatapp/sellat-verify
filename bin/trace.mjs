@@ -331,6 +331,9 @@ export async function runTrace(args) {
   // What is not tied to the anchor: in an open trace, everything before its last hidden entry and any hidden tail.
   const untied = closed ? 0 : chain.linkedFrom + (entries.length - 1 - chain.anchorIndex);
   console.log(` ✓ chain                  ${range}: each names the hash of the one before it`);
+  // §3.1: a record from before revision -07 of the draft names no principal. Said, not failed.
+  const unnamed = entries.filter((entry) => 'record' in entry && entry.record.principal === undefined).length;
+  if (unnamed) console.log(` · principal              not recorded in ${unnamed} record(s): written under an earlier revision of the draft`);
   if (closed) {
     console.log(' ✓ close record           present: it commits to every entry, hidden ones included');
   } else {

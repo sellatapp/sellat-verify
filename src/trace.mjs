@@ -125,10 +125,16 @@ const isObject = (value) => typeof value === 'object' && value !== null && !Arra
 const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?(Z|[+-]\d{2}:\d{2})$/;
 const isRfc3339 = (value) => typeof value === 'string' && RFC3339.test(value) && !Number.isNaN(Date.parse(value));
 
+/**
+ * §3.1. `principal` is mandatory since revision -07 of the draft; records
+ * written under an earlier one have none, and the draft asks a verifier to
+ * read that as «principal not recorded», not as a failure. Present, it is
+ * an object.
+ */
 function hasShape(record) {
   return (
     MANDATORY_STRINGS.every((key) => typeof record[key] === 'string' && record[key] !== '') &&
-    isObject(record.principal) &&
+    (record.principal === undefined || isObject(record.principal)) &&
     isObject(record.action_detail) &&
     (record.parent_record_id === null || typeof record.parent_record_id === 'string') &&
     (record.prev_hash === null || typeof record.prev_hash === 'string') &&

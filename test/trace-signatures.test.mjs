@@ -149,6 +149,33 @@ test('one changed character in the last record: nothing chains after it, its sig
   assert.equal(verifyEntries(entries).integrity, 'intact');
 });
 
+// --- What the draft's own reference library writes ---------------------------------
+
+const REFERENCE = JSON.parse(readFileSync(path.join(here, 'fixtures/reference-aat-mcp-0.1.0.json'), 'utf8'));
+
+test('a session written and signed by the draft’s reference library reads here: intact, closed, every signature good', () => {
+  const entries = REFERENCE.records.map((record) => ({ record }));
+  const keyOf = (kid) => (kid === REFERENCE.signer_kid ? REFERENCE.jwk : null);
+  assert.equal(jwkThumbprint(REFERENCE.jwk), REFERENCE.signer_kid);
+  const verdict = verifyEntries(entries, { keyOf });
+  assert.equal(verdict.integrity, 'intact', JSON.stringify(verdict.firstBroken));
+  assert.equal(verdict.completeness, 'closed');
+  assert.deepEqual(verdict.signatures, { state: 'verified', signed: 5, kids: [REFERENCE.signer_kid] });
+  // Its records carry no principal, no sequence_number and no nonce: an earlier revision of the draft.
+  for (const record of REFERENCE.records) {
+    assert.equal('principal' in record, false);
+    assert.equal('sequence_number' in record, false);
+  }
+  // And a change in one of them is still seen.
+  const changed = structuredClone(entries);
+  changed[4].record.action_detail.duration_ms += 1;
+  assert.deepEqual(verifyEntries(changed, { keyOf }).firstBroken, { index: 4, problem: 'signature' });
+  // A principal that is there must be an object.
+  const odd = structuredClone(entries);
+  odd[0].record.principal = 'someone';
+  assert.equal(verifyEntries(odd, { keyOf }).firstBroken.problem, 'shape');
+});
+
 // --- What a recorder, or a forger, could do ----------------------------------------
 
 test('a chain rebuilt by someone without the key breaks at the first record they touched', () => {
