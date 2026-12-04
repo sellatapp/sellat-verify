@@ -29,6 +29,8 @@ export const TRACE_RECORDERS = {
     keys: [],
   },
   'https://staging.sellat.app': {
+    // Sellat's own trial deployment: its traces are trials, and a verdict says so.
+    test: true,
     signingSince: null,
     keys: [
       {
@@ -42,7 +44,23 @@ export const TRACE_RECORDERS = {
 };
 
 const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
-const recorderOf = (record) => (isObject(record) && typeof record.recording_component === 'string' ? record.recording_component.replace(/\/+$/, '') : null);
+
+/** An address as a recorder is listed here: at most one trailing slash taken off, and nothing else touched. */
+const withoutSlash = (address) => (address.endsWith('/') ? address.slice(0, -1) : address);
+
+/**
+ * The recorder a record names, exactly as written. No folding of case, ports
+ * or spaces: an address that is not character for character a listed one is
+ * another recorder, and an unknown one.
+ */
+export const recorderOf = (record) =>
+  isObject(record) && typeof record.recording_component === 'string' && record.recording_component.length <= 300
+    ? withoutSlash(record.recording_component)
+    : null;
+
+/** What a recorder's address may look like in a key document: `https://host` or `https://host:port`. */
+const ADDRESS = /^https:\/\/[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?(:\d{1,5})?$/;
+const isDate = (value) => typeof value === 'string' && !Number.isNaN(Date.parse(value));
 
 /**
  * Reads a key document — what `/.well-known/sellat-trace-keys.json` serves —
@@ -55,9 +73,24 @@ export function readKeysDocument(raw) {
   if (!isObject(document) || typeof document.issuer !== 'string' || !Array.isArray(document.keys)) {
     throw new Error('not a key document: it needs "issuer" and "keys"');
   }
+  const recorder = document.issuer.length <= 300 ? withoutSlash(document.issuer) : '';
+  if (!ADDRESS.test(recorder)) throw new Error('its "issuer" is not an address such as https://host');
+  // The keys of a recorder this file already lists come from this file, never from one handed in:
+  // a document saying «I am sellat.app» would otherwise sign as Sellat.
+  if (Object.hasOwn(TRACE_RECORDERS, recorder)) {
+    throw new Error(`the keys of ${recorder} are carried by this verifier and are not taken from a file: update it instead`);
+  }
+  for (const name of ['signing_since']) {
+    if (document[name] !== undefined && document[name] !== null && !isDate(document[name])) throw new Error(`its "${name}" is not a date`);
+  }
   const keys = document.keys.map((key) => {
     if (!isObject(key) || key.kty !== 'EC' || key.crv !== 'P-256' || typeof key.x !== 'string' || typeof key.y !== 'string') {
       throw new Error('a key in the document is not an EC P-256 public key');
+    }
+    // A public key has no `d`. A document that carries one has published a private key.
+    if ('d' in key) throw new Error('a key in the document carries a private part ("d"): it must never be published, and is not trusted');
+    for (const name of ['not_before', 'retired_at', 'compromised_after']) {
+      if (key[name] !== undefined && key[name] !== null && !isDate(key[name])) throw new Error(`a key's "${name}" is not a date`);
     }
     const jwk = { kty: 'EC', crv: 'P-256', x: key.x, y: key.y };
     if (jwkThumbprint(jwk) !== key.kid) throw new Error(`key ${String(key.kid).slice(0, 60)} is not named by its own thumbprint`);
@@ -69,18 +102,19 @@ export function readKeysDocument(raw) {
       ...(typeof key.compromised_after === 'string' ? { compromisedAfter: key.compromised_after } : {}),
     };
   });
-  return { recorder: document.issuer.replace(/\/+$/, ''), signingSince: typeof document.signing_since === 'string' ? document.signing_since : null, keys };
+  return { recorder, signingSince: typeof document.signing_since === 'string' ? document.signing_since : null, keys, fromFile: true };
 }
 
 /**
  * What `verifyEntries` and `checkReceipts` ask for, over the pinned recorders
- * and any `extra` ones (`readKeysDocument`). An extra recorder replaces the
- * pinned entry of the same address: whoever passes a key document says whom
- * they trust for it.
+ * and any `extra` ones (`readKeysDocument`, which refuses a pinned address:
+ * a file never speaks for a recorder this verifier already knows).
  */
 export function trustedKeys(extra = []) {
   const recorders = { ...TRACE_RECORDERS };
-  for (const one of extra) recorders[one.recorder] = { signingSince: one.signingSince, keys: one.keys };
+  for (const one of extra) {
+    if (!Object.hasOwn(TRACE_RECORDERS, one.recorder)) recorders[one.recorder] = { signingSince: one.signingSince, keys: one.keys, fromFile: true };
+  }
   const entryOf = (record) => {
     const recorder = recorderOf(record);
     return recorder !== null && Object.hasOwn(recorders, recorder) ? recorders[recorder] : null;
@@ -91,5 +125,22 @@ export function trustedKeys(extra = []) {
     /** The whole entry of a key: its dates, for what a date must be compared with. */
     describe: find,
     signingSince: (record) => entryOf(record)?.signingSince ?? null,
+    /** Whether any recorder known here signs its records: from then on an unsigned chain of an unknown recorder is not a full answer. */
+    signingLive: Object.values(recorders).some((entry) => Boolean(entry.signingSince)),
+    /**
+     * What is known of the recorder a record names: `known` (listed here or
+     * given in a key document), `fromFile` (only on the word of a file),
+     * `test` (a deployment for trials, not the service), since when it signs.
+     */
+    recorder: (record) => {
+      const entry = entryOf(record);
+      return {
+        name: recorderOf(record),
+        known: entry !== null,
+        fromFile: entry?.fromFile === true,
+        test: entry?.test === true,
+        signingSince: entry?.signingSince ?? null,
+      };
+    },
   };
 }

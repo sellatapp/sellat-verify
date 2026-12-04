@@ -171,23 +171,41 @@ are part of the signed bytes. `prev_hash` of the next record covers the
 record with its signature. Rules:
 
 - a signature is checked against a public key the verifier trusts **for the
-  recorder the record names** (`recording_component`); the keys shipped with
+  recorder the record names** (`recording_component`, compared character for
+  character after one trailing slash is taken off); the keys shipped with
   the verifier are in `src/trace-keys.mjs`, and a deployment publishes its
   own at `/.well-known/sellat-trace-keys.json`
   (`{ issuer, signing_since, keys: [JWK + kid, not_before, retired_at?,
-  compromised_after?] }`);
+  compromised_after?] }`). A key document given to the verifier is refused
+  when its `issuer` is a recorder the verifier already carries, is not
+  `https://host[:port]`, carries a private `d`, or has a date that is not
+  one; trust taken from it is said in the verdict;
+- **the first record decides, both ways**: a trace whose first record is
+  signed has every visible record signed, each naming the same
+  `recording_component`; a trace whose first record is unsigned has no
+  signed record. Either breach is the problem `signature`. A trace is never
+  part signed: one genuine signed record among others would lend them its
+  recorder's name;
+- `s` is in the lower half of the group order; the other, equally valid ECDSA
+  form of the same signature is the problem `signature`. So is a
+  `signature_classical` beside an ES256 signature (it belongs to the hybrid
+  mode, whose `sig_alg` is `ML-DSA-65`), and a `sig_alg` that is not one of
+  the draft's (`ES256`, `ML-DSA-65`, `Ed25519`);
 - a signature that does not verify, a `signature` without a well-formed
   `signer_kid`, or `signer_kid` / `sig_alg` without a `signature`, is the
   problem `signature`;
-- a trace whose first record is signed has every visible record signed
-  (`signature` otherwise);
 - a signature whose key the verifier does not hold, or whose algorithm is
-  not `ES256`, is neither verified nor failed: the verdict's
+  `ML-DSA-65` or `Ed25519`, is neither verified nor failed: the verdict's
   `signatures.state` is `unchecked`, and the answer is not a full one;
 - a trace whose first record is unsigned and states a time at or after its
-  recorder's `signing_since` is the problem `unsigned`;
+  recorder's `signing_since` is the problem `unsigned`. One that states an
+  earlier time is «from before» only as far as its dates bear it out: with
+  no date read, it is not a full answer. An unsigned trace whose recorder
+  the verifier does not know is not a full answer once any recorder it knows
+  has a `signing_since`;
 - a record signed with a key marked `compromised_after`, and anchored later
-  than that instant, fails;
+  than that instant, fails; with no date read for it, the answer is not a
+  full one;
 - a withheld entry's signature cannot be checked; its hash covers it.
 
 Receipts. The answer to a step is its signed record. A set of them is
@@ -195,8 +213,10 @@ checked against a trace as shown: each must verify with a trusted key, belong
 to the same `session_id`, and hash to the entry at its `sequence_number` — a
 withheld entry by its `record_sha256`. A trace with another record there
 (`differs`), no entry there (`missing`), or of another session
-(`other_trace`) fails. Because an ECDSA signature is never produced twice
-alike, a record signed again, even with the same content, is another record.
+(`other_trace`) fails. A receipts file with nothing in it, or receipts that
+cannot be checked, make the answer not a full one. Because an ECDSA
+signature is never produced twice alike, a record signed again by its
+recorder, even with the same content, is another record.
 
 A trace from before signatures has none. Such a trace can be rewritten and
 closed again by whoever holds it, and it verifies as a chain; only its dates

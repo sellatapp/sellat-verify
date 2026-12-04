@@ -133,16 +133,32 @@ the signature itself, as the draft's §6.2 writes it — and the next record
 chains to it, signature included. Each signature is checked against the
 public keys this package carries ([`src/trace-keys.mjs`](src/trace-keys.mjs)),
 so nothing is asked of Sellat; a key speaks only for the recorder a record
-names (`recording_component`). A signature that fails is a failed
-verification. One made with a key this package does not carry — another
-deployment, a newer key — is said, and is not «verified»: pass the
-recorder's key document with `--keys=<file>` (what it serves at
-`/.well-known/sellat-trace-keys.json`), from a source you trust. A record
-its owner hid shows only its hash, so its signature cannot be checked here;
-that hash covers it. A trace recorded before Sellat signed its records has
-none, and says so: it verifies as a chain, and only its dates show a
+names (`recording_component`, compared character for character). A
+signature that fails is a failed verification.
+
+The first record decides, both ways: signed, every record is signed, by the
+same recorder; unsigned, none is. A trace is never part signed — one genuine
+signed record among forged ones would otherwise lend them its recorder's
+name. A signature is one value (`s` in the lower half of the order), with
+nothing beside it.
+
+A signature made with a key this package does not carry is said, and is not
+«verified». For a recorder this package does not know, pass its key document
+with `--keys=<file>` (what it serves at
+`/.well-known/sellat-trace-keys.json`); the verdict then says that the keys
+came from that file, and they are worth what the file's source is worth. A
+file is never taken for sellat.app or another recorder this package already
+carries: update the package instead. A record its owner hid shows only its
+hash, so its signature cannot be checked here; that hash covers it.
+
+**An unsigned trace** verifies as a chain, and only its dates show a
 rewrite, which is why every visible record is dated and compared with the
-time it states.
+time it states. Once its recorder signs (`signing_since`), an unsigned trace
+that states a later time is refused, and one that states an earlier time is
+«from before» only as far as its dates bear it out — offline, that is not a
+full answer. And once any recorder known to this package signs, an unsigned
+trace of an unknown recorder is not a full answer either: anyone can write
+such a chain.
 
 **Receipts.** The answer to every step is the signed record itself. Whoever
 kept them (`sellat trace receipts` prints where the CLI keeps them) can pass
@@ -185,7 +201,7 @@ it states makes the verdict `INTACT, ANCHORED LATE`. Only a mainnet date
 | `1` | Verification failed: the chain, a signature, a receipt, a record and its proof, or a proof and the chain disagree; or the file is not a trace |
 | `2` | Wrong usage, an unknown option included, or the file cannot be opened |
 | `3` | Not verified: no node could be reached to read the date |
-| `4` | Intact, but not a full answer: the trace is not closed, a signature or a receipt could not be checked (a key this package does not carry), a record's proof is missing, a date is on a test network, or a record was anchored long after the time it states |
+| `4` | Intact, but not a full answer: the trace is not closed; a signature or a receipt could not be checked (a key this package does not carry, a receipts file with none in it); it is unsigned and its recorder is unknown, or it claims to predate its recorder's signatures and no date was read; a record's proof is missing; a date is on a test network; or a record was anchored long after the time it states |
 
 What it does not show: that what the records say is true, or that the agent
 recorded everything it did. It shows what was recorded, in that order, and

@@ -16,9 +16,14 @@
  * record with its signature. A signature is checked against a public key the
  * caller trusts (`options.keyOf`, see `trace-keys.mjs`): one that fails
  * breaks the chain; one whose key is not known is `unchecked`, never
- * «verified». A trace whose first record is signed has every record signed.
- * A hidden record's signature cannot be checked — only its hash is shown —
- * but that hash covers it.
+ * «verified». THE FIRST RECORD DECIDES, both ways: signed, every record is
+ * signed, by the same recorder; unsigned, none is. A trace is never part
+ * signed — one genuine signed record among others that are not would
+ * otherwise lend them its name (independent review, 2026-12-04). A signature
+ * is one value: `s` in the lower half of the order, as Sellat and the
+ * draft's reference library write it, and nothing beside it (an ES256
+ * record carries no `signature_classical`). A hidden record's signature
+ * cannot be checked — only its hash is shown — but that hash covers it.
  *
  * What it cannot check by itself: that a record was anchored at its date.
  * That is the record's own proof (sellat-proof/2), checked against the chain
@@ -82,8 +87,12 @@ export function recordHash(record) {
 }
 
 const SIG_ALG = 'ES256';
+/** The draft's signature algorithms (§3.2, §15.3). Only ES256 can be computed here; «none» is not one of them. */
+const SIG_ALGS = new Set([SIG_ALG, 'ML-DSA-65', 'Ed25519']);
 const SIGNATURE = /^[A-Za-z0-9_-]{86}$/;
 const SIGNER_KID = /^[A-Za-z0-9_-]{43}$/;
+/** Half the order of the P-256 group: a signature's `s` is at most this. */
+const P256_HALF_N = 0xffffffff00000000ffffffffffffffffbce6faada7179e84f3b9cac2fc632551n / 2n;
 
 /** §6.2 steps 1–2: what a signature is made over — the record without its signature values and `batch`, in JCS. */
 export function signedBytes(record) {
@@ -102,6 +111,9 @@ export function verifySignature(record, jwk) {
     if (typeof record.signature !== 'string' || !SIGNATURE.test(record.signature)) return false;
     const raw = Buffer.from(record.signature, 'base64url');
     if (raw.length !== 64 || raw.toString('base64url') !== record.signature) return false;
+    // One value per signature: the twin with the other `s` verifies in ECDSA, and is refused here,
+    // so nobody but the key's holder can hand out a second valid form of a record.
+    if (BigInt(`0x${raw.subarray(32).toString('hex')}`) > P256_HALF_N) return false;
     const key = createPublicKey({ key: { kty: jwk.kty, crv: jwk.crv, x: jwk.x, y: jwk.y }, format: 'jwk' });
     return verifyWithKey('sha256', Buffer.from(signedBytes(record), 'utf8'), { key, dsaEncoding: 'ieee-p1363' }, raw);
   } catch {
@@ -175,8 +187,10 @@ const ENTRY_KEYS = new Set(['record', 'withheld', 'proof_id']);
 
 export function verifyEntries(entries, options = {}) {
   let withheld = 0;
-  /** Decided by the first record: signed at birth, signed all the way. */
+  /** Decided by the first record: signed at birth, signed all the way; unsigned, never signed. */
   let signedTrace = false;
+  /** The recorder the first record names: every signed record of the trace names the same one. */
+  let recorder;
   let signed = 0;
   let unchecked = 0;
   const kids = [];
@@ -250,6 +264,7 @@ export function verifyEntries(entries, options = {}) {
       sessionId = record.session_id;
       usesSequence = 'sequence_number' in record;
       signedTrace = 'signature' in record;
+      recorder = record.recording_component;
       // The time is the record's own: one written back to before signing started is shown by its
       // anchor, which is checked apart and cannot be earlier than it is.
       const since = typeof options.signingSince === 'function' ? options.signingSince(record) : options.signingSince;
@@ -290,12 +305,21 @@ export function verifyEntries(entries, options = {}) {
       if (typeof signature !== 'string' || typeof kid !== 'string' || !SIGNER_KID.test(kid) || (alg !== undefined && typeof alg !== 'string')) {
         return broken(index, 'signature');
       }
+      // A trace born unsigned takes no signed record: it would lend the others its recorder's name.
+      if (!signedTrace) return broken(index, 'signature');
+      // One trace, one recorder: a key is trusted for the recorder a record names.
+      if (record.recording_component !== recorder) return broken(index, 'signature');
+      const algorithm = alg ?? SIG_ALG;
+      if (!SIG_ALGS.has(algorithm)) return broken(index, 'signature');
+      // A second, classical signature belongs to the hybrid mode only (§6.2: `sig_alg` is then
+      // ML-DSA-65). Beside an ES256 signature it is text the signature does not cover.
+      if (algorithm === SIG_ALG && 'signature_classical' in record) return broken(index, 'signature');
       signed += 1;
       if (!kids.includes(kid)) kids.push(kid);
-      const key = (alg ?? SIG_ALG) === SIG_ALG && typeof options.keyOf === 'function' ? options.keyOf(kid, record) : null;
+      const key = algorithm === SIG_ALG && typeof options.keyOf === 'function' ? options.keyOf(kid, record) : null;
       if (!key) unchecked += 1;
       else if (!verifySignature(record, key)) return broken(index, 'signature');
-    } else if (signedTrace || 'signer_kid' in record || 'sig_alg' in record) {
+    } else if (signedTrace || 'signer_kid' in record || 'sig_alg' in record || 'signature_classical' in record) {
       // A signed trace with an unsigned record, or the fields of a signature without one.
       return broken(index, 'signature');
     }

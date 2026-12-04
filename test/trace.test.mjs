@@ -294,7 +294,7 @@ test('src/trace.mjs is the same file in sellat-cli and sellat-verify', async () 
   const { createHash } = await import('node:crypto');
   const { readFileSync } = await import('node:fs');
   const source = readFileSync(new URL('../src/trace.mjs', import.meta.url));
-  assert.equal(createHash('sha256').update(source).digest('hex'), 'ae77219f661dc7e3cce6f124f57c8477ce06a1686b96aeae4efc323cf6f06b19');
+  assert.equal(createHash('sha256').update(source).digest('hex'), 'b2db86ca0f214106ce85be6e61a0f1ed22f094086cd7ce862949092d3145bab6');
 });
 
 // --- Second independent review (2026-12-02) -------------------------------------
@@ -496,3 +496,40 @@ test('records still waiting for their batch are «not anchored yet», not a miss
   }
 });
 
+
+// --- Signed traces on the dated path (independent review, 2026-12-04) -----------
+
+const SIGNED = JSON.parse(readFileSync(path.join(here, 'fixtures/signed-staging-2026-12-04.json'), 'utf8')).records;
+
+test('a signed trace, every record dated: VERIFIED says whose signatures, and that it is a trial deployment', async () => {
+  const dir = scratch();
+  const file = write(dir, visible(SIGNED));
+  // Recorded 12:12:37–39; anchored a few minutes later, as it was.
+  allDated(dir, SIGNED, () => '2026-12-04T12:19:07.000Z');
+  const out = await run(file, `--proofs=${path.join(dir, 'proofs')}`, `--rpc=${rpc}`);
+  assert.equal(out.status, 0, out.stdout);
+  assert.match(out.stdout, /✓ signatures\s+7 records signed by «https:\/\/staging\.sellat\.app»/);
+  assert.match(out.stdout, /VERIFIED — .* Every record carries the signature of «https:\/\/staging\.sellat\.app»\. A deployment for trials, not the service\./);
+
+  // The receipts kept, and compared: said in the verdict only because they were.
+  const receipts = path.join(dir, 'receipts.jsonl');
+  writeFileSync(receipts, SIGNED.map(jcs).join('\n') + '\n');
+  const held = await run(file, `--proofs=${path.join(dir, 'proofs')}`, `--rpc=${rpc}`, `--receipts=${receipts}`);
+  assert.equal(held.status, 0, held.stdout);
+  assert.match(held.stdout, /, and the receipts held match it\./);
+  assert.doesNotMatch(out.stdout, /receipts held match/);
+});
+
+test('a signed trace with one forged, unsigned record anchored in time is still refused', async () => {
+  // The forger can anchor any hash within minutes through the ordinary proofs: the dates alone would pass.
+  const dir = scratch();
+  const forged = structuredClone(SIGNED.slice(0, 3));
+  const { signature: _s, sig_alg: _a, signer_kid: _k, ...bare } = forged[2];
+  forged[2] = { ...bare, action_detail: { decision_type: 'forged' } };
+  const file = write(dir, visible(forged));
+  allDated(dir, forged, () => '2026-12-04T12:14:00.000Z');
+  const out = await run(file, `--proofs=${path.join(dir, 'proofs')}`, `--rpc=${rpc}`);
+  assert.equal(out.status, 1, out.stdout);
+  assert.match(out.stdout, /broken at entry 2: signature/);
+  assert.doesNotMatch(out.stdout, /VERIFIED —/);
+});
