@@ -26,7 +26,14 @@ import { jwkThumbprint } from './trace.mjs';
 export const TRACE_RECORDERS = {
   'https://sellat.app': {
     signingSince: null,
-    keys: [],
+    keys: [
+      {
+        // Scaleway Key Manager, HSM, EC_P256_SHA256 — created 2026-12-08.
+        kid: 'crzqJ8Vv2-jLxzBjLATKScxndb9p2i5koeWECIaP2MI',
+        jwk: { kty: 'EC', crv: 'P-256', x: '_Xm7BR9d9kUi-uDlUfXZZxgoFkPIsztGbPy278K8Q-4', y: 'QGOp4sU6t_XY71EB1yw11GE3ltlzwoLT2wRsFDCNgAY' },
+        notBefore: '2026-12-08T09:21:30.000Z',
+      },
+    ],
   },
   'https://staging.sellat.app': {
     // Sellat's own trial deployment: its traces are trials, and a verdict says so.
