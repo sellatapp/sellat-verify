@@ -4,12 +4,22 @@
  *   1. The chain, from the entries alone: every hash recomputed over RFC 8785
  *      bytes, and the verification procedure of the IETF draft «Agent Audit
  *      Trail» (-09) §6.3 (`src/trace.mjs`).
- *   2. The dates, unless --offline: every visible record's own proof
+ *   2. The signatures: a trace recorded since Sellat signs its records
+ *      carries, on each one, the recorder's ES256 signature. Each is checked
+ *      against the public keys pinned in `src/trace-keys.mjs` (or a key
+ *      document given with --keys), bound to the recorder the record names.
+ *      A signature that fails breaks the trace; one whose key is not known
+ *      is said, and is never «verified». With --receipts, the signed records
+ *      an agent was handed are compared with the trace shown: a chain
+ *      rewritten after the fact contradicts them.
+ *   3. The dates, unless --offline: every visible record's own proof
  *      (sellat-proof/2), checked against that record's hash, then every one
  *      of its anchors read from the chain; each record's stated time is
- *      compared with its block's. Records are unsigned, so a whole trace can
- *      be rewritten and re-closed: only those dates show it, which is why
- *      every record is dated by default (third review). --last dates only
+ *      compared with its block's. A trace from before signatures can be
+ *      rewritten and re-closed by whoever holds it, and only those dates
+ *      show it; a signed one cannot be rewritten without the recorder's key,
+ *      and the dates then bound what the recorder itself could have done.
+ *      Every record is dated by default (third review). --last dates only
  *      the entry the chain is anchored at — the close record of a closed
  *      trace, the last visible record of an open one — and says so.
  *
@@ -27,20 +37,38 @@
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { checkAnchorOnChain, verifyProofOffline } from '../src/verify.mjs';
-import { readTraceFile, recordHash, verifyEntries } from '../src/trace.mjs';
+import { checkReceipts, fromJsonl, readTraceFile, recordHash, verifyEntries } from '../src/trace.mjs';
+import { readKeysDocument, trustedKeys } from '../src/trace-keys.mjs';
 
-export const TRACE_HELP = `Usage: sellat-verify trace <trace.json|trace.jsonl> [--proofs=<dir> | --fetch[=<base>]] [--last] [--offline] [--rpc=<url>]
+export const TRACE_HELP = `Usage: sellat-verify trace <trace.json|trace.jsonl> [--proofs=<dir> | --fetch[=<base>]] [--receipts=<file>] [--keys=<file>] [--last] [--offline] [--rpc=<url>]
 
 Checks a Sellat Trace: the chain of records (each one carries the SHA-256 of
-the one before it, in the format of the IETF draft «Agent Audit Trail»), then
-the anchoring date of every visible record, read from the chain, against the
-time each record states. Records are not signed: a rewritten trace verifies
-as a chain, and only its dates show it — a record anchored long after the
-time it states is not VERIFIED.
+the one before it, in the format of the IETF draft «Agent Audit Trail»), the
+recorder's signature on each record, then the anchoring date of every visible
+record, read from the chain, against the time each record states.
+
+A signed trace cannot be changed without its recorder's key: each signature
+is checked against the public keys this verifier carries, for the recorder
+the records name. The first record decides: signed, every record is; unsigned,
+none is. An unsigned trace verifies as a chain, and only its dates show a
+rewrite — a record anchored long after the time it states is not VERIFIED.
+Once its recorder signs, an unsigned trace must state a time from before
+(and its dates must bear that out); once any recorder known here signs, an
+unsigned trace of an unknown recorder is not a full answer: anyone can write
+one.
 
   <file>          the trace.json of a shared link or of "sellat trace show --out",
                   the saved answer of GET /api/v2/traces/{id} (the whole trace),
                   or a .jsonl of records (which has no proof ids: chain only)
+  --receipts=<file>  the signed records the agent was handed as it worked, one
+                  per line ("sellat trace receipts"): each must be the record
+                  at its place in this trace — a hidden one included
+  --keys=<file>   a recorder's key document (its
+                  /.well-known/sellat-trace-keys.json), for a server whose
+                  keys this verifier does not carry. Never for sellat.app or
+                  another recorder it does carry: update the verifier instead.
+                  The verdict says the keys came from that file — trust it
+                  only if the file came from the recorder itself
   --proofs=<dir>  the records' proofs, as <proof_id>.json
   --fetch         download them from https://sellat.app/api/v2/proof/<id>.json
   --last          date only the record the chain ends at (faster; a rewrite
@@ -50,18 +78,23 @@ time it states is not VERIFIED.
   --rpc=<url>     ask only this JSON-RPC node (it is asked which chain it serves)
 
 Exit codes:
-  0  verified: chain intact and closed, every record dated on a mainnet,
-     none anchored long after the time it states (or --offline: consistent)
-  1  verification failed, or the file is not a trace
+  0  verified: chain intact and closed, every signature and receipt good,
+     every record dated on a mainnet, none anchored long after the time it
+     states (or --offline: consistent)
+  1  verification failed — the chain, a signature, a receipt or a date —
+     or the file is not a trace
   2  wrong usage, or the file cannot be opened
   3  not verified: no node could be reached to read the chain
-  4  intact, but not a full answer: the trace is not closed, a proof is
-     missing, a date is on a test network, or a record was anchored long
+  4  intact, but not a full answer: the trace is not closed; a signature or
+     a receipt could not be checked (unknown key, a receipts file with
+     none); it is unsigned and its recorder is unknown, or it claims to
+     predate its recorder's signatures and no date was read; a proof is
+     missing; a date is on a test network; or a record was anchored long
      after the time it states`;
 
 const DEFAULT_FETCH_BASE = 'https://sellat.app/api/v2/proof';
 const KNOWN_FLAGS = new Set(['--help', '--offline', '--all', '--last', '--fetch']);
-const KNOWN_VALUES = new Set(['fetch', 'proofs', 'rpc']);
+const KNOWN_VALUES = new Set(['fetch', 'proofs', 'rpc', 'keys', 'receipts']);
 const NETWORKS = { 1: 'Ethereum Mainnet', 137: 'Polygon Mainnet', 80002: 'Polygon Amoy TESTNET' };
 /** Networks whose date is evidence. Any other chain id, a test network included, is not. */
 const MAINNETS = new Set([1, 137]);
@@ -85,7 +118,17 @@ function duration(ms) {
  * terminal or fake a line — control characters, and the marks that reorder
  * or break a line (bidirectional overrides, line and paragraph separators).
  */
-const plain = (value) => String(value).replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\u2028\u2029]/g, ' ').slice(0, 300);
+const plain = (value) => {
+  let text;
+  try {
+    text = String(value);
+  } catch {
+    // An object made so that it cannot be turned into text is not printed at all.
+    text = '?';
+  }
+  // Also the characters that take no room (zero-width, byte-order mark): they make two different texts look alike.
+  return text.replace(/[\u0000-\u001f\u007f-\u009f\u200b-\u200f\u202a-\u202e\u2060\u2066-\u2069\u2028\u2029\ufeff]/g, ' ').slice(0, 300);
+};
 
 function parse(args) {
   const flags = args.filter((a) => a.startsWith('--') && !a.includes('='));
@@ -96,16 +139,26 @@ function parse(args) {
   ];
   const value = (name) => valued.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3);
   const positional = args.filter((a) => !a.startsWith('--'));
+  // An option given twice, or with nothing after its «=» (a shell variable that was not set), is a
+  // mistake to be told: taken silently, a check that was asked for would simply not be made.
+  const names = valued.map((a) => a.slice(2, a.indexOf('=')));
+  const misused = [
+    ...names.filter((name, at) => names.indexOf(name) !== at).map((name) => `--${name} is given more than once`),
+    ...valued.filter((a) => a.endsWith('=')).map((a) => `${a} has no value`),
+  ];
   return {
     file: positional[0],
     positionals: positional.length,
     unknown,
+    misused,
     help: flags.includes('--help'),
     offline: flags.includes('--offline'),
     last: flags.includes('--last'),
     fetchBase: flags.includes('--fetch') ? DEFAULT_FETCH_BASE : value('fetch')?.replace(/\/+$/, ''),
     proofsDir: value('proofs'),
     rpc: value('rpc'),
+    keysFile: value('keys'),
+    receiptsFile: value('receipts'),
   };
 }
 
@@ -235,8 +288,9 @@ export async function runTrace(args) {
     console.log(TRACE_HELP);
     return 0;
   }
-  if (options.unknown.length || options.positionals !== 1) {
+  if (options.unknown.length || options.misused.length || options.positionals !== 1) {
     if (options.unknown.length) console.log(`Unknown option: ${plain(options.unknown.join(' '))}\n`);
+    if (options.misused.length) console.log(`${plain(options.misused.join('; '))}\n`);
     console.log(TRACE_HELP);
     return 2;
   }
@@ -258,12 +312,46 @@ export async function runTrace(args) {
     return 1;
   }
 
-  const chain = verifyEntries(entries);
+  // Whose signatures count: the keys this verifier carries, and a key document when one is given.
+  let extraKeys = [];
+  if (options.keysFile) {
+    let keysRaw;
+    try {
+      keysRaw = await readFile(options.keysFile, 'utf8');
+    } catch (error) {
+      console.log(` ✗ could not open ${plain(options.keysFile)}: ${plain(error.code ?? error.message)}`);
+      return 2;
+    }
+    try {
+      extraKeys = [readKeysDocument(keysRaw)];
+    } catch (error) {
+      console.log(` ✗ ${plain(options.keysFile)} is not a key document: ${plain(error.message)}`);
+      return 1;
+    }
+  }
+  const trust = trustedKeys(extraKeys);
+  let receipts = null;
+  if (options.receiptsFile) {
+    try {
+      receipts = fromJsonl(await readFile(options.receiptsFile, 'utf8'));
+    } catch (error) {
+      console.log(` ✗ could not read ${plain(options.receiptsFile)}: ${plain(error.code ?? error.message)}`);
+      return 2;
+    }
+  }
+
+  const chain = verifyEntries(entries, { keyOf: trust.keyOf, signingSince: trust.signingSince });
   console.log(`trace  ${plain(options.file)}`);
   console.log(`format draft-sharif-agent-audit-trail-09 (records), ${entries.length} entries${chain.withheld ? `, ${chain.withheld} hidden by the owner` : ''}\n`);
   if (chain.integrity !== 'intact') {
     console.log(` ✗ chain                  broken at entry ${chain.firstBroken.index}: ${chain.firstBroken.problem}`);
-    console.log('\nVERIFICATION FAILED — the chain of records does not hold.');
+    if (chain.firstBroken.problem === 'signature') {
+      console.log('\nVERIFICATION FAILED — a record does not carry a valid signature of its recorder: it was changed, or was not written by it.');
+    } else if (chain.firstBroken.problem === 'unsigned') {
+      console.log('\nVERIFICATION FAILED — this trace says it was recorded after its recorder began to sign every record, and carries no signature.');
+    } else {
+      console.log('\nVERIFICATION FAILED — the chain of records does not hold.');
+    }
     return 1;
   }
   const closed = chain.completeness === 'closed';
@@ -271,6 +359,9 @@ export async function runTrace(args) {
   // What is not tied to the anchor: in an open trace, everything before its last hidden entry and any hidden tail.
   const untied = closed ? 0 : chain.linkedFrom + (entries.length - 1 - chain.anchorIndex);
   console.log(` ✓ chain                  ${range}: each names the hash of the one before it`);
+  // §3.1: a record from before revision -07 of the draft names no principal. Said, not failed.
+  const unnamed = entries.filter((entry) => 'record' in entry && entry.record.principal === undefined).length;
+  if (unnamed) console.log(` · principal              not recorded in ${unnamed} record(s): written under an earlier revision of the draft`);
   if (closed) {
     console.log(' ✓ close record           present: it commits to every entry, hidden ones included');
   } else {
@@ -278,8 +369,89 @@ export async function runTrace(args) {
     if (untied) console.log(` ? hidden entries         ${untied} entries are not tied to the rest while the trace is open`);
   }
 
+  // The signatures. Their keys were already checked record by record; this says what that amounts to,
+  // and for whom: a signature is somebody's, and an unsigned chain is nobody's in particular.
+  const first = entries[0].record;
+  const who = trust.recorder(first);
+  // Quoted, so an address that only looks like a known one (a space, another case) shows what it is.
+  const recorder = who.name === null ? 'a recorder it does not name' : `«${plain(who.name)}»`;
+  const signs = chain.signatures;
+  const shortKid = (kid) => `${plain(kid).slice(0, 8)}…`;
+  const visible = entries.filter((entry) => 'record' in entry).map((entry) => entry.record);
+  /** Why this is not a full answer, when it is not: said in the verdict, and exit 4 whatever the dates say. */
+  let unchecked = null;
+  if (who.fromFile) console.log(` · keys                   for ${recorder}, taken from ${plain(options.keysFile)}: trust them only if that file came from the recorder itself`);
+  if (signs.state === 'verified') {
+    console.log(` ✓ signatures             ${signs.signed} records signed by ${recorder} (key ${signs.kids.map(shortKid).join(', ')}): each verifies`);
+    if (chain.withheld) console.log(` · hidden entries         their signatures cannot be checked here (only their hash is shown); the chain binds them`);
+  } else if (signs.state === 'unchecked') {
+    const others = [...new Set(visible.filter((record) => 'signature' in record && (record.sig_alg ?? 'ES256') !== 'ES256').map((record) => plain(record.sig_alg)))];
+    if (others.length) {
+      console.log(` ? signatures             signed with ${others.join(', ')}, which this verifier cannot compute (it checks ES256)`);
+      unchecked = `its signatures use ${others.join(', ')}, which this verifier cannot compute`;
+    } else {
+      console.log(` ? signatures             ${signs.signed} records are signed with a key this verifier does not carry for ${recorder} (${signs.kids.map(shortKid).join(', ')})`);
+      unchecked = who.known
+        ? 'its signatures could not be checked: update sellat-verify, which may not carry the newest key yet'
+        : "its signatures could not be checked (pass --keys=<file> with the recorder's key document, from the recorder itself)";
+    }
+  } else if (!who.known) {
+    console.log(` · signatures             none, and its recorder (${recorder}) is not one this verifier knows`);
+    // Anyone can write an unsigned chain and anchor it. While no recorder signed, that was all there
+    // was to check; once one does, an unsigned chain of an unknown recorder is no longer a full answer.
+    if (trust.signingLive) unchecked = 'it is not signed, and its recorder is not one this verifier knows: anyone can write such a chain';
+  } else if (who.signingSince) {
+    console.log(` · signatures             none: it states a time before ${recorder} began to sign its records (${plain(who.signingSince)})`);
+  } else {
+    console.log(` · signatures             none: ${recorder} does not sign its records`);
+  }
+  if (who.test) console.log(` · recorder               ${recorder} is a deployment for trials, not the service`);
+  // A key that leaked speaks only for what was anchored before it leaked: without a date, for nothing.
+  const leaked = [...new Set(visible.map((record) => trust.describe(record.signer_kid, record)).filter((key) => key?.compromisedAfter))];
+  if (leaked.length) console.log(` ? keys                   signed with a key that is not trusted after ${plain(leaked[0].compromisedAfter)}: only a record's date can show it was written before`);
+
+  // The receipts: the trace shown now against what the recorder signed then.
+  let receiptsFailed = false;
+  if (receipts) {
+    const held = checkReceipts(entries, receipts, { keyOf: trust.keyOf });
+    const contradicted = held.problems.filter((one) => ['differs', 'missing', 'other_trace'].includes(one.problem));
+    const receiptsUnchecked = held.problems.length - contradicted.length;
+    if (held.matched) console.log(` ✓ receipts               ${held.matched} of ${held.receipts}: each is the record at its place in this trace`);
+    const why = {
+      differs: 'this trace has another record at that place',
+      missing: 'this trace has no entry at that place: it was cut short',
+      other_trace: 'it was given for another trace',
+      unknown_key: 'signed with a key this verifier does not carry',
+      bad_receipt: 'not a signed record, or its signature does not verify',
+    };
+    for (const one of held.problems) {
+      const mark = contradicted.includes(one) ? '✗' : '?';
+      console.log(` ${mark} ${`receipt ${one.sequence ?? '?'}`.padEnd(22)} ${why[one.problem]}`);
+    }
+    if (!held.receipts) console.log(' ? receipts               the file holds none');
+    receiptsFailed = contradicted.length > 0;
+    // Asked to compare receipts and none could be compared: said, never passed over.
+    if (!held.receipts) unchecked ??= 'the receipts file holds none';
+    else if (receiptsUnchecked) unchecked ??= `${receiptsUnchecked} receipt(s) could not be checked`;
+  }
+  if (receiptsFailed) {
+    console.log('\nVERIFICATION FAILED — the trace shown is not the one these receipts were given for: records were changed or removed after the recorder signed them.');
+    return 1;
+  }
+  /** An unsigned trace of a recorder that signs: it is «from before» only if its dates say so. */
+  const predates = signs.state === 'none' && who.known && Boolean(who.signingSince);
+  const receiptsMatch = Boolean(receipts?.length) && !unchecked;
+
+  // --last dates one record: the others, signed with a leaked key, would go unquestioned.
+  if (leaked.length && options.last) unchecked ??= 'a key it is signed with leaked, and --last dates only one record: run without --last';
   if (options.offline) {
-    console.log(`\n${closed ? 'CONSISTENT (offline)' : 'INTACT BUT OPEN (offline)'} — the chain holds. No date is proven: run without --offline.`);
+    if (leaked.length) unchecked ??= 'a key it is signed with leaked, and without dates nothing shows its records were written before that';
+    if (predates) unchecked ??= `it is not signed and only its dates can show it was recorded before ${recorder} began to sign`;
+    if (unchecked) {
+      console.log(`\nINTACT, NOT FULLY CHECKED (offline) — the chain holds, but ${unchecked}. No date is proven: run without --offline.`);
+      return 4;
+    }
+    console.log(`\n${closed ? 'CONSISTENT (offline)' : 'INTACT BUT OPEN (offline)'} — the chain holds${signs.state === 'verified' ? ` and every record carries the signature of ${recorder}` : ''}. No date is proven: run without --offline.`);
     return closed ? 0 : 4;
   }
 
@@ -330,6 +502,12 @@ export async function runTrace(args) {
       // cannot have been written after it was anchored; long before is said (second review, R9).
       const stated = 'record' in entries[index] ? Date.parse(entries[index].record.timestamp) : NaN;
       const block = Date.parse(result.time);
+      // A key that leaked speaks only for what was anchored before it leaked.
+      const signedWith = 'record' in entries[index] ? trust.describe(entries[index].record.signer_kid, entries[index].record) : null;
+      if (signedWith?.compromisedAfter && Number.isFinite(block) && block > Date.parse(signedWith.compromisedAfter)) {
+        failed = true;
+        console.log(` ✗ ${''.padEnd(22)} signed with a key that is not trusted after ${plain(signedWith.compromisedAfter)}, and anchored later`);
+      }
       if (Number.isFinite(stated) && Number.isFinite(block)) {
         if (stated - block > CLOCK_SKEW_MS) {
           failed = true;
@@ -344,7 +522,7 @@ export async function runTrace(args) {
 
   const anchor = dated.get(chain.anchorIndex);
   if (failed) {
-    console.log('\nVERIFICATION FAILED — a record and its proof, or its proof and the chain, disagree.');
+    console.log('\nVERIFICATION FAILED — a record and its proof, its proof and the chain, or its signature and its date, disagree.');
     return 1;
   }
   if (!anchor || dated.size < targets.length) {
@@ -372,6 +550,10 @@ export async function runTrace(args) {
     console.log(`\nINTACT, ANCHORED LATE — ${when}. ${late === 1 ? '1 record was' : `${late} records were`} anchored long after the time ${late === 1 ? 'it states' : 'they state'}: records written then, or a trace rewritten after the fact, look like this.`);
     return 4;
   }
+  if (unchecked) {
+    console.log(`\nINTACT, NOT FULLY CHECKED — ${when}, but ${unchecked}.`);
+    return 4;
+  }
   if (!closed) {
     console.log(`\nINTACT BUT OPEN — ${when}. Without a close record nobody can tell whether records are missing at the end${untied ? `, and ${untied} entries are not tied to that date` : ''}.`);
     return 4;
@@ -380,6 +562,10 @@ export async function runTrace(args) {
     console.log(`\nVERIFIED (last record only) — the chain is intact and closed, and ${when}. Only that record was dated: run without --last to compare every record's stated time with its anchor.`);
     return 0;
   }
-  console.log(`\nVERIFIED — the chain is intact and closed, ${when}, and every record was anchored within minutes of the time it states.`);
+  const signedNote =
+    signs.state === 'verified'
+      ? ` Every record carries the signature of ${recorder}${who.fromFile ? ', by the keys in the file given' : ''}${receiptsMatch ? ', and the receipts held match it' : ''}.${who.test ? ' A deployment for trials, not the service.' : ''}`
+      : ` Its records are not signed${predates ? `: its dates are what show it was recorded before ${recorder} began to sign, and not rewritten since` : ': its dates are what show it was not rewritten'}.`;
+  console.log(`\nVERIFIED — the chain is intact and closed, ${when}, and every record was anchored within minutes of the time it states.${signedNote}`);
   return 0;
 }

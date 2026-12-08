@@ -1,0 +1,116 @@
+{
+  "about": "A session written and signed by aat-mcp 0.1.0, the reference library of draft-sharif-agent-audit-trail (not by Sellat), with a key made for this file. Its records have no \"principal\", no \"sequence_number\" and no \"nonce\": the library predates them. Kept so Sellat's verifiers keep reading what the reference writes.",
+  "library": "aat-mcp 0.1.0",
+  "signer_kid": "o2MwK84gAI0fQLx3XUpzrcW-uKcCiud1uhYtJ_3TbUc",
+  "jwk": {
+    "kty": "EC",
+    "crv": "P-256",
+    "x": "AsbmRond0NhVyBf04-2nWjXRf6VgGTNRQSEdnJCQJVQ",
+    "y": "nwoYP4NygTIIhNF1UlMAtHZ0pNZxY-wtggBv002Yw4c"
+  },
+  "records": [
+    {
+      "record_id": "cde1403a-c786-4b13-a04c-9b01fc26f212",
+      "timestamp": "2026-12-04T12:37:03.693Z",
+      "agent_id": "urn:agent:reference.example",
+      "agent_version": "1.0.0",
+      "session_id": "17dbc4c5-1396-4546-ae57-e87a12bcf681",
+      "action_type": "lifecycle",
+      "action_detail": {
+        "event": "session_start",
+        "new_state": "active",
+        "recording_mode": "self"
+      },
+      "outcome": "success",
+      "trust_level": "L2",
+      "parent_record_id": null,
+      "prev_hash": null,
+      "record_phase": "concurrent",
+      "sig_alg": "ES256",
+      "signer_kid": "o2MwK84gAI0fQLx3XUpzrcW-uKcCiud1uhYtJ_3TbUc",
+      "signature": "Bv2jPe75mWcUV5vylcfqqKgb3oYJqgk9yZcrq7giVftY_2sfluhkDPlBXkX3XEDaFlJ7OZ8eSgM7PECSmBRPrA"
+    },
+    {
+      "record_id": "a88c7af9-f101-4e1a-abc6-344e6a475fda",
+      "timestamp": "2026-12-04T12:37:03.696Z",
+      "agent_id": "urn:agent:reference.example",
+      "agent_version": "1.0.0",
+      "session_id": "17dbc4c5-1396-4546-ae57-e87a12bcf681",
+      "action_type": "tool_call",
+      "action_detail": {
+        "tool_name": "web_search",
+        "parameters_hash": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      },
+      "outcome": "success",
+      "trust_level": "L2",
+      "parent_record_id": "cde1403a-c786-4b13-a04c-9b01fc26f212",
+      "prev_hash": "07ecfceec496c530ce1fbb04c4f37c74a9fc1f8812835ff78d0faf0a44743b51",
+      "record_phase": "pre_execution",
+      "sig_alg": "ES256",
+      "signer_kid": "o2MwK84gAI0fQLx3XUpzrcW-uKcCiud1uhYtJ_3TbUc",
+      "signature": "3bWDcbxJP7FtJsjMwKPEFMUxJLoXHFwcKp3I723noKsWGUC2oXJDK2M0XmiOuq8EW6MaFiT5pdg1pCS3MuNDlA"
+    },
+    {
+      "record_id": "b8a7483e-5d82-4339-9e5b-f490568c006c",
+      "timestamp": "2026-12-04T12:37:03.696Z",
+      "agent_id": "urn:agent:reference.example",
+      "agent_version": "1.0.0",
+      "session_id": "17dbc4c5-1396-4546-ae57-e87a12bcf681",
+      "action_type": "tool_response",
+      "action_detail": {
+        "tool_name": "web_search",
+        "response_hash": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      },
+      "outcome": "success",
+      "trust_level": "L2",
+      "parent_record_id": "a88c7af9-f101-4e1a-abc6-344e6a475fda",
+      "prev_hash": "1ec52b2bb35eca6f1e0ec57d86732878faa6381e24a7d453f09263d33bf6cb97",
+      "record_phase": "post_execution",
+      "sig_alg": "ES256",
+      "signer_kid": "o2MwK84gAI0fQLx3XUpzrcW-uKcCiud1uhYtJ_3TbUc",
+      "signature": "R3vqd85lfGWT73cjj4kho5IPWV9yD7m8-WUvVc4hbjk64h_tstiILkrH90HNoygQ1WJXgL0lqauBNotCASJDvA"
+    },
+    {
+      "record_id": "169036dc-3c13-4ffd-a504-58284d382f06",
+      "timestamp": "2026-12-04T12:37:03.696Z",
+      "agent_id": "urn:agent:reference.example",
+      "agent_version": "1.0.0",
+      "session_id": "17dbc4c5-1396-4546-ae57-e87a12bcf681",
+      "action_type": "decision",
+      "action_detail": {
+        "decision_type": "verdict"
+      },
+      "outcome": "success",
+      "trust_level": "L2",
+      "parent_record_id": "b8a7483e-5d82-4339-9e5b-f490568c006c",
+      "prev_hash": "cd88f24ee8e100fa9e4d546e482dd4afb8fbb79c0b4af45722e6b7010b073ff3",
+      "record_phase": "post_execution",
+      "sig_alg": "ES256",
+      "signer_kid": "o2MwK84gAI0fQLx3XUpzrcW-uKcCiud1uhYtJ_3TbUc",
+      "signature": "kuwl0xb80VRYRLh7J60YOTZ68S_aY87STGtklic-ptpIhNfSxPvz6ecTEATg992H7lFZ_bTAaG5TCxvF7fjYYw"
+    },
+    {
+      "record_id": "fb1ac0e1-cab4-4a0f-994d-618bef309ab9",
+      "timestamp": "2026-12-04T12:37:03.696Z",
+      "agent_id": "urn:agent:reference.example",
+      "agent_version": "1.0.0",
+      "session_id": "17dbc4c5-1396-4546-ae57-e87a12bcf681",
+      "action_type": "lifecycle",
+      "action_detail": {
+        "event": "session_end",
+        "new_state": "closed",
+        "session_hash": "dab02faf9d04dda836a328e64b79be3e84da06597892c386e817b39464b680eb",
+        "record_count": 5,
+        "duration_ms": 1200
+      },
+      "outcome": "success",
+      "trust_level": "L2",
+      "parent_record_id": "169036dc-3c13-4ffd-a504-58284d382f06",
+      "prev_hash": "d0dc2a20d7db6d0f8470ea5725bde9cd2c0e44d2134aa061ef322d1187fad1bd",
+      "record_phase": "post_execution",
+      "sig_alg": "ES256",
+      "signer_kid": "o2MwK84gAI0fQLx3XUpzrcW-uKcCiud1uhYtJ_3TbUc",
+      "signature": "gArB9oAhe4fTtc7ww7mmVLjMx2np77KNbRFVCrbpzPA_p1kTk4UFqkSTVA22yVglmN1GdflNRlYmUmvOstU4lg"
+    }
+  ]
+}

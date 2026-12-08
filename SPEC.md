@@ -152,18 +152,76 @@ carries no detached `batch` member (§6.1 leaves it out of the hash, so it
 would be text no hash covers). Every record carries a random `nonce` (32 hex characters), so the hash
 of a withheld record cannot be confirmed by guessing its content.
 
-Verification (`sellat-verify trace`) follows the draft's §6.3, steps 1, 2, 4,
-5, 6, 7, 9a and 10, counting a withheld entry's hash in the chain and in
+Verification (`sellat-verify trace`) follows the draft's §6.3, steps 1, 2, 3,
+4, 5, 6, 7, 9a and 10, counting a withheld entry's hash in the chain and in
 `session_hash`, and the close record's `record_count` must equal the number
 of entries, itself included. A trace whose last entry is not a visible
 close record is reported open: the chain cannot show that no record was
 removed from its end. A record's `timestamp` must be an RFC 3339 date-time
 with its offset (`Z` or `±hh:mm`), so it reads the same in every time zone.
 
-Records are not signed. A whole trace can be rewritten and closed again, and
-it verifies as a chain; only its dates show it. So every visible record is
-dated by default, each by its own proof (`--last` dates only the record the
-chain ends at, and says so).
+Signatures (§6.2, §6.3 step 3). A record written since its recorder signs
+carries `sig_alg` (`ES256`; assumed when absent), `signer_kid` (the RFC 7638
+thumbprint of the P-256 key: the SHA-256 of
+`{"crv":"P-256","kty":"EC","x":"…","y":"…"}`, Base64url without padding) and
+`signature`: ECDSA P-256 with SHA-256 over the JCS bytes of the record
+without `signature`, `signature_classical` and `batch`, encoded as IEEE P1363
+`r||s` (64 bytes) in Base64url without padding. `sig_alg` and `signer_kid`
+are part of the signed bytes. `prev_hash` of the next record covers the
+record with its signature. Rules:
+
+- a signature is checked against a public key the verifier trusts **for the
+  recorder the record names** (`recording_component`, compared character for
+  character after one trailing slash is taken off); the keys shipped with
+  the verifier are in `src/trace-keys.mjs`, and a deployment publishes its
+  own at `/.well-known/sellat-trace-keys.json`
+  (`{ issuer, signing_since, keys: [JWK + kid, not_before, retired_at?,
+  compromised_after?] }`). A key document given to the verifier is refused
+  when its `issuer` is a recorder the verifier already carries, is not
+  `https://host[:port]`, carries a private `d`, or has a date that is not
+  one; trust taken from it is said in the verdict;
+- **the first record decides, both ways**: a trace whose first record is
+  signed has every visible record signed, each naming the same
+  `recording_component`; a trace whose first record is unsigned has no
+  signed record. Either breach is the problem `signature`. A trace is never
+  part signed: one genuine signed record among others would lend them its
+  recorder's name;
+- `s` is in the lower half of the group order; the other, equally valid ECDSA
+  form of the same signature is the problem `signature`. So is a
+  `signature_classical` beside an ES256 signature (it belongs to the hybrid
+  mode, whose `sig_alg` is `ML-DSA-65`), and a `sig_alg` that is not one of
+  the draft's (`ES256`, `ML-DSA-65`, `Ed25519`);
+- a signature that does not verify, a `signature` without a well-formed
+  `signer_kid`, or `signer_kid` / `sig_alg` without a `signature`, is the
+  problem `signature`;
+- a signature whose key the verifier does not hold, or whose algorithm is
+  `ML-DSA-65` or `Ed25519`, is neither verified nor failed: the verdict's
+  `signatures.state` is `unchecked`, and the answer is not a full one;
+- a trace whose first record is unsigned and states a time at or after its
+  recorder's `signing_since` is the problem `unsigned`. One that states an
+  earlier time is «from before» only as far as its dates bear it out: with
+  no date read, it is not a full answer. An unsigned trace whose recorder
+  the verifier does not know is not a full answer once any recorder it knows
+  has a `signing_since`;
+- a record signed with a key marked `compromised_after`, and anchored later
+  than that instant, fails; with no date read for it, the answer is not a
+  full one;
+- a withheld entry's signature cannot be checked; its hash covers it.
+
+Receipts. The answer to a step is its signed record. A set of them is
+checked against a trace as shown: each must verify with a trusted key, belong
+to the same `session_id`, and hash to the entry at its `sequence_number` — a
+withheld entry by its `record_sha256`. A trace with another record there
+(`differs`), no entry there (`missing`), or of another session
+(`other_trace`) fails. A receipts file with nothing in it, or receipts that
+cannot be checked, make the answer not a full one. Because an ECDSA
+signature is never produced twice alike, a record signed again by its
+recorder, even with the same content, is another record.
+
+A trace from before signatures has none. Such a trace can be rewritten and
+closed again by whoever holds it, and it verifies as a chain; only its dates
+show it. So every visible record is dated by default, each by its own proof
+(`--last` dates only the record the chain ends at, and says so).
 
 What a date covers. The date is the anchoring block's time of the proof of
 one entry — the close record of a closed trace, the last visible record of

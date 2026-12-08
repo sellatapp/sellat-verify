@@ -113,17 +113,60 @@ A trace is a job recorded step by step, where each record carries the SHA-256
 of the one before it, in the format of the IETF Internet-Draft
 [Agent Audit Trail](https://datatracker.ietf.org/doc/draft-sharif-agent-audit-trail/)
 (-09), and a close record commits to all of them. Each record has its own
-proof. Records are not signed, so a whole trace can be rewritten and closed
-again, and it verifies as a chain: what gives it away is its dates. This
-tool dates every visible record and compares each with the time the record
-states; one anchored long after that time is not VERIFIED.
+proof.
+
+Three things are checked: the **chain**, the recorder's **signature** on
+each record, and the **date** each record was anchored at.
 
 ```console
-$ sellat-verify trace trace.json --fetch          # the chain, then every visible record's date
+$ sellat-verify trace trace.json --fetch          # the chain, the signatures, then every visible record's date
+$ sellat-verify trace trace.json --fetch --receipts=receipts.jsonl   # and the records the agent was handed
 $ sellat-verify trace trace.json --fetch --last   # only the record the chain ends at (faster)
 $ sellat-verify trace trace.json --proofs=./proofs
-$ sellat-verify trace trace.jsonl --offline       # the chain only, no date
+$ sellat-verify trace trace.jsonl --offline       # the chain and the signatures, no date
 ```
+
+**Signatures.** Sellat signs every record of a trace when it arrives: each
+carries `sig_alg` (`ES256`), `signer_kid` (the RFC 7638 thumbprint of the
+key) and `signature` — ECDSA P-256 over the record's canonical bytes without
+the signature itself, as the draft's §6.2 writes it — and the next record
+chains to it, signature included. Each signature is checked against the
+public keys this package carries ([`src/trace-keys.mjs`](src/trace-keys.mjs)),
+so nothing is asked of Sellat; a key speaks only for the recorder a record
+names (`recording_component`, compared character for character). A
+signature that fails is a failed verification.
+
+The first record decides, both ways: signed, every record is signed, by the
+same recorder; unsigned, none is. A trace is never part signed — one genuine
+signed record among forged ones would otherwise lend them its recorder's
+name. A signature is one value (`s` in the lower half of the order), with
+nothing beside it.
+
+A signature made with a key this package does not carry is said, and is not
+«verified». For a recorder this package does not know, pass its key document
+with `--keys=<file>` (what it serves at
+`/.well-known/sellat-trace-keys.json`); the verdict then says that the keys
+came from that file, and they are worth what the file's source is worth. A
+file is never taken for sellat.app or another recorder this package already
+carries: update the package instead. A record its owner hid shows only its
+hash, so its signature cannot be checked here; that hash covers it.
+
+**An unsigned trace** verifies as a chain, and only its dates show a
+rewrite, which is why every visible record is dated and compared with the
+time it states. Once its recorder signs (`signing_since`), an unsigned trace
+that states a later time is refused, and one that states an earlier time is
+«from before» only as far as its dates bear it out — offline, that is not a
+full answer. And once any recorder known to this package signs, an unsigned
+trace of an unknown recorder is not a full answer either: anyone can write
+such a chain.
+
+**Receipts.** The answer to every step is the signed record itself. Whoever
+kept them (`sellat trace receipts` prints where the CLI keeps them) can pass
+them with `--receipts=<file>`, one record per line: each must be the record
+at its place in the trace shown — a hidden one included, by its hash. A
+trace rewritten after the fact, even by the recorder with its own key,
+contradicts them and fails. A signature shows who wrote a record; a receipt
+is what shows it was not written again later.
 
 `trace.json` is what a shared link downloads, or what `sellat trace show
 --out trace.json` saves. Every hash is recomputed here over RFC 8785 bytes.
@@ -154,11 +197,11 @@ it states makes the verdict `INTACT, ANCHORED LATE`. Only a mainnet date
 
 | Exit code | Meaning |
 | --- | --- |
-| `0` | Verified: chain intact and closed, every record dated on a mainnet and anchored within minutes of the time it states (or, with `--offline`, consistent) |
-| `1` | Verification failed: the chain, a record and its proof, or a proof and the chain disagree; or the file is not a trace |
+| `0` | Verified: chain intact and closed, every signature and receipt good, every record dated on a mainnet and anchored within minutes of the time it states (or, with `--offline`, consistent) |
+| `1` | Verification failed: the chain, a signature, a receipt, a record and its proof, or a proof and the chain disagree; or the file is not a trace |
 | `2` | Wrong usage, an unknown option included, or the file cannot be opened |
 | `3` | Not verified: no node could be reached to read the date |
-| `4` | Intact, but not a full answer: the trace is not closed, a record's proof is missing, a date is on a test network, or a record was anchored long after the time it states |
+| `4` | Intact, but not a full answer: the trace is not closed; a signature or a receipt could not be checked (a key this package does not carry, a receipts file with none in it); it is unsigned and its recorder is unknown, or it claims to predate its recorder's signatures and no date was read; a record's proof is missing; a date is on a test network; or a record was anchored long after the time it states |
 
 What it does not show: that what the records say is true, or that the agent
 recorded everything it did. It shows what was recorded, in that order, and
