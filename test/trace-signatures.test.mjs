@@ -130,6 +130,23 @@ test('a trace signed by Sellat’s staging key verifies with the keys this verif
   for (const record of STAGING.records) assert.equal(verifySignature(record, jwk), true);
 });
 
+test('Sellat signs since its first signed record, and an unsigned trace that says it is Sellat’s and later is refused', () => {
+  assert.equal(TRACE_RECORDERS['https://sellat.app'].signingSince, '2026-12-08T11:02:17.670Z');
+  assert.equal(trust.signingLive, true);
+  const unsigned = (timestamp) => [{
+    record: {
+      record_id: id(0), nonce: '0'.repeat(32), timestamp, agent_id: 'urn:agent:x', agent_version: '1.0.0', session_id: id(0),
+      principal: { principal_type: 'organization', principal_id: 'urn:x:y', authority_ref: null },
+      trust_level: 'L0', recording_component: 'https://sellat.app', outcome: 'success', sequence_number: 0,
+      action_type: 'lifecycle', action_detail: { event: 'session_start', new_state: 'active' }, parent_record_id: null, prev_hash: null, record_phase: 'concurrent',
+    },
+  }];
+  assert.deepEqual(verifyEntries(unsigned('2026-12-08T11:02:17.670Z'), checked).firstBroken, { index: 0, problem: 'unsigned' });
+  assert.deepEqual(verifyEntries(unsigned('2026-12-09T09:00:00.000Z'), checked).firstBroken, { index: 0, problem: 'unsigned' });
+  // The traces of before are what they were: unsigned, and intact.
+  assert.equal(verifyEntries(unsigned('2026-12-03T09:00:00.000Z'), checked).integrity, 'intact');
+});
+
 test('every pinned key is named by its own thumbprint, and a key speaks only for its recorder', () => {
   for (const [address, entry] of Object.entries(TRACE_RECORDERS)) {
     assert.equal(address, address.replace(/\/+$/, ''));
@@ -358,10 +375,19 @@ test('the command: a changed signed record fails as a signature, and a trace fro
   assert.match(broken.stdout, /broken at entry 6: signature/);
   assert.match(broken.stdout, /does not carry a valid signature of its recorder/);
 
+  // Sellat signs since 2026-12-08: an unsigned chain of a recorder nobody knows is no longer a full
+  // answer — anyone can write one.
   const old = await run(path.join(here, 'fixtures/closed-trace.jsonl'), '--offline');
-  assert.equal(old.status, 0);
-  // No recorder this verifier knows signs yet, so an unsigned chain is still all there is to check.
+  assert.equal(old.status, 4, old.stdout);
   assert.match(old.stdout, /· signatures\s+none, and its recorder \(«https:\/\/sellat\.test»\) is not one this verifier knows/);
+  assert.match(old.stdout, /INTACT, NOT FULLY CHECKED \(offline\) — the chain holds, but it is not signed, and its recorder is not one this verifier knows/);
+  // Made known as a recorder that does not sign, it is the chain it always was.
+  const dir2 = mkdtempSync(path.join(tmpdir(), 'sellat-verify-signed-'));
+  const known = path.join(dir2, 'keys.json');
+  writeFileSync(known, JSON.stringify({ issuer: 'https://sellat.test', signing_since: null, keys: [] }));
+  const plain = await run(path.join(here, 'fixtures/closed-trace.jsonl'), '--offline', `--keys=${known}`);
+  assert.equal(plain.status, 0, plain.stdout);
+  assert.match(plain.stdout, /· signatures\s+none: «https:\/\/sellat\.test» does not sign its records/);
 });
 
 // --- Independent review, 2026-12-04 -------------------------------------------------
@@ -568,5 +594,5 @@ test('a leaked key is questioned where no date can answer: offline, it is not a 
 test('src/trace-keys.mjs is the same file in sellat-cli and sellat-verify', () => {
   // The keys a verifier trusts: change them in both, then update this hash in both.
   const source = readFileSync(new URL('../src/trace-keys.mjs', import.meta.url));
-  assert.equal(createHash('sha256').update(source).digest('hex'), '81e94b60ffaf1ff57c9e27bc865a6f887df1977fc9c6f29d393e94822ab9df71');
+  assert.equal(createHash('sha256').update(source).digest('hex'), 'db19ca8374f28164924fe592d960009efe55128f7a17c5ef46092b1ec8806c32');
 });

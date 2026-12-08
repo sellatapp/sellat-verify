@@ -90,9 +90,15 @@ function write(dir, entries, proofs = {}) {
 
 const visible = (list) => list.map((record, index) => ({ record, proof_id: proofId(index) }));
 
+// The fixture's recorder is not Sellat: it is made known here as one that does not sign, so that
+// these tests go on being about the chain and its dates. (Since Sellat signs, an unsigned trace of
+// a recorder nobody knows is not a full answer: `trace-signatures.test.mjs` has that.)
+const FIXTURE_RECORDER = path.join(mkdtempSync(path.join(tmpdir(), 'sellat-verify-recorder-')), 'keys.json');
+writeFileSync(FIXTURE_RECORDER, JSON.stringify({ issuer: 'https://sellat.test', signing_since: null, keys: [] }));
+
 function run(...args) {
   return new Promise((resolve) => {
-    const child = spawn(process.execPath, [bin, 'trace', ...args]);
+    const child = spawn(process.execPath, [bin, 'trace', ...args, ...(args.some((arg) => arg.startsWith('--keys')) ? [] : [`--keys=${FIXTURE_RECORDER}`])]);
     let stdout = '';
     child.stdout.on('data', (chunk) => (stdout += chunk));
     child.stderr.on('data', (chunk) => (stdout += chunk));

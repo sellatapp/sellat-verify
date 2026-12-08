@@ -25,7 +25,8 @@ import { jwkThumbprint } from './trace.mjs';
 
 export const TRACE_RECORDERS = {
   'https://sellat.app': {
-    signingSince: null,
+    // The first record it signed (trace 75c9c72c-f3c0-4d57-a341-83da2e532c8b): from then on, every new trace is signed.
+    signingSince: '2026-12-08T11:02:17.670Z',
     keys: [
       {
         // Scaleway Key Manager, HSM, EC_P256_SHA256 — created 2026-12-08.
@@ -38,7 +39,7 @@ export const TRACE_RECORDERS = {
   'https://staging.sellat.app': {
     // Sellat's own trial deployment: its traces are trials, and a verdict says so.
     test: true,
-    signingSince: null,
+    signingSince: '2026-12-04T12:12:37.593Z',
     keys: [
       {
         // Scaleway Key Manager, HSM, EC_P256_SHA256 — created 2026-12-04.
