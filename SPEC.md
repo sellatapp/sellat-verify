@@ -243,3 +243,57 @@ mainnet. When a proof has anchors on several networks, the earliest such
 date is used; a test network's only when there is no other, and then the
 trace is not verified.
 
+## 9. Evidence (`sellat-trace-evidence/1`) and packs (`sellat-trace-pack/1`)
+
+A record carries hashes of content: its `input_hash` and `output_hash`, and
+any `action_detail` value that is 64 lowercase hex characters (except
+`session_hash`, which is computed over the chain). The **evidence** of a
+trace is the exact bytes behind those hashes, kept by whoever recorded them:
+
+```
+<folder>/index.json        { "format": "sellat-trace-evidence/1", "trace_id": "…",
+                             "items": [ { "sequence": 1, "field": "action_detail.response_hash",
+                                          "sha256": "…", "size": 60, "name"?: "…", "kept_at"?: "…" } ] }
+<folder>/files/<sha256>    the bytes, named by their own SHA-256 (one file per distinct content)
+```
+
+`field` is `input_hash`, `output_hash` or `action_detail.<key>`. An item is
+**backed** when `files/<sha256>` hashes to `sha256` and the entry at
+`sequence` is a record whose `field` is a content hash (as above: never
+`session_hash`) equal to `sha256`. A place and field are named by one item
+only; a second one is never a match. An index whose `trace_id` is not the
+records' `session_id` backs nothing and fails. An index holds at most 100 000
+items; a kept file is read only if it is a regular file (not a link) of at
+most 1 GB. A file that is missing
+or does not hash to its name, or a visible record that does not carry the
+item's hash in its field (or no entry at that place), fails the
+verification. An item whose entry is withheld cannot be compared and is
+reported, not failed. Content hashes with no backed item are reported as
+without evidence.
+
+A **pack** is a ZIP (entries stored or deflated) holding `trace.json` (a
+`sellat-trace-export/1` file), `evidence/index.json`, `evidence/files/<sha256>`,
+optionally `receipts.jsonl` (the signed records the agent was handed, checked
+as `--receipts`) and `LEEME.txt`. A pack made from a trace whose link hides
+steps writes them as `withheld` and holds no evidence for them; its index
+carries no local file names.
+
+A pack is read strictly, so that every tool that opens it sees the files the
+verifier checked. It is not a pack if it holds: any other entry name (a case
+variant, a backslash or `..` path); two names equal but for case; an
+evidence file its index does not name; an extra field or a comment (an
+Info-ZIP Unicode path could rename an entry for `unzip`); a flag other than
+UTF-8 (no encryption, no data descriptor); a local header that differs from
+the central directory in anything; entries that are not back to back from
+the start of the file, a directory not right after them, or anything after
+the end record. Caps, checked on the declared size before anything is
+unpacked: `trace.json` and `receipts.jsonl` 32 MB, `evidence/index.json`
+8 MB, each evidence file 256 MB, 1 GB in all. Evidence files are unpacked one
+at a time, when checked; one that cannot be unpacked fails as `damaged`.
+
+Most re-zipped packs are refused (Info-ZIP `zip` by default, macOS
+«Compress», 7-Zip add extra fields): send the pack as it was made. Python's
+`zipfile` and `zip -X` keep a layout that is accepted.
+
+Evidence shows which exact bytes a hash is of. It does not show that a tool
+returned those bytes, nor that the agent's conclusions are right.

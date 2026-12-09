@@ -522,8 +522,8 @@ test('a signed trace, every record dated: VERIFIED says whose signatures, and th
   writeFileSync(receipts, SIGNED.map(jcs).join('\n') + '\n');
   const held = await run(file, `--proofs=${path.join(dir, 'proofs')}`, `--rpc=${rpc}`, `--receipts=${receipts}`);
   assert.equal(held.status, 0, held.stdout);
-  assert.match(held.stdout, /, and the receipts held match it\./);
-  assert.doesNotMatch(out.stdout, /receipts held match/);
+  assert.match(held.stdout, /, and the receipts given match it\./);
+  assert.doesNotMatch(out.stdout, /receipts (given|held) match|pack's own receipts match/);
 });
 
 test('a signed trace with one forged, unsigned record anchored in time is still refused', async () => {
@@ -538,4 +538,199 @@ test('a signed trace with one forged, unsigned record anchored in time is still 
   assert.equal(out.status, 1, out.stdout);
   assert.match(out.stdout, /broken at entry 2: signature/);
   assert.doesNotMatch(out.stdout, /VERIFIED —/);
+});
+
+// --- The evidence: a pack of `sellat trace pack`, or a folder ---------------------
+
+import { createHash } from 'node:crypto';
+import { packEvidence, readZip, writeZip } from '../src/evidence.mjs';
+import { sessionHash } from '../src/trace.mjs';
+
+const sha = (data) => createHash('sha256').update(data).digest('hex');
+const PAGE = 'The page the agent read.';
+const REPORT = 'The report the agent wrote.';
+
+/** The fixture with three content hashes — a page read, a file written, a reasoning nobody kept — chained again. */
+function evidenceRecords() {
+  const list = records();
+  list[1] = { ...list[1], action_type: 'tool_response', action_detail: { tool_name: 'open_page', response_hash: sha(PAGE) } };
+  delete list[1].output_hash;
+  list[2] = { ...list[2], output_hash: sha(REPORT) };
+  list[3] = { ...list[3], action_detail: { decision_type: 'verdict', reasoning_hash: sha('not kept') } };
+  delete list[3].output_hash;
+  const hashes = [];
+  for (let i = 0; i < list.length; i += 1) {
+    if (i > 0) list[i] = { ...list[i], prev_hash: recordHash(list[i - 1]) };
+    if (i === list.length - 1) list[i] = { ...list[i], action_detail: { ...list[i].action_detail, session_hash: sessionHash(hashes), record_count: list.length } };
+    hashes.push(recordHash(list[i]));
+  }
+  return list;
+}
+
+const EVIDENCE_INDEX = {
+  format: 'sellat-trace-evidence/1',
+  trace_id: 'a1b2c3d4-e5f6-4890-abcd-ef1234567890',
+  items: [
+    { sequence: 1, field: 'action_detail.response_hash', sha256: sha(PAGE), size: PAGE.length },
+    { sequence: 2, field: 'output_hash', sha256: sha(REPORT), size: REPORT.length },
+  ],
+};
+const evidenceFiles = new Map([
+  [sha(PAGE), Buffer.from(PAGE)],
+  [sha(REPORT), Buffer.from(REPORT)],
+]);
+
+function writePack(dir, list, files = evidenceFiles) {
+  const traceJson = JSON.stringify({ format: 'sellat-trace-export/1', record_format: 'draft-sharif-agent-audit-trail-09', entries: visible(list) });
+  const file = path.join(dir, 'pack.zip');
+  writeFileSync(file, packEvidence({ traceJson, index: EVIDENCE_INDEX, read: (hash) => files.get(hash) ?? null }));
+  return file;
+}
+
+test('a pack: the chain, then every kept file against its step; VERIFIED says how many hashes have their file', async () => {
+  const dir = scratch();
+  const list = evidenceRecords();
+  const pack = writePack(dir, list);
+  const offline = await run(pack, '--offline');
+  assert.equal(offline.status, 0, offline.stdout);
+  assert.match(offline.stdout, / ✓ evidence +2 of 3 content hash\(es\) have their exact file in the pack/);
+  assert.match(offline.stdout, / · without evidence +3 reasoning_hash/);
+
+  allDated(dir, list, (index) => `2026-12-02T08:0${index + 1}:00.000Z`);
+  const dated = await run(pack, `--proofs=${path.join(dir, 'proofs')}`, `--rpc=${rpc}`);
+  assert.equal(dated.status, 0, dated.stdout);
+  assert.match(dated.stdout, /VERIFIED — .* 2 of its 3 content hashes have their exact file \(which bytes, not that a tool answered them\)\./);
+});
+
+test('a pack whose file was swapped, or whose evidence names a hash its step does not carry, fails', async () => {
+  const list = evidenceRecords();
+  const forged = new Map(evidenceFiles);
+  forged.set(sha(PAGE), Buffer.from('another page'));
+  const swapped = await run(writePack(scratch(), list, forged), '--offline');
+  assert.equal(swapped.status, 1, swapped.stdout);
+  assert.match(swapped.stdout, /evidence 1 +response_hash .*: the file does not hash to its name/);
+  assert.match(swapped.stdout, /VERIFICATION FAILED — a file of the evidence is not the one its step recorded/);
+
+  // The page's file, claimed by the report's step.
+  const dir = scratch();
+  const zip = readZip(readFileSync(writePack(dir, list)));
+  const index = { ...EVIDENCE_INDEX, items: [{ sequence: 2, field: 'output_hash', sha256: sha(PAGE), size: PAGE.length }] };
+  zip.set('evidence/index.json', Buffer.from(JSON.stringify(index)));
+  zip.delete(`evidence/files/${sha(REPORT)}`);
+  const lying = path.join(dir, 'lying.zip');
+  writeFileSync(lying, writeZip([...zip].map(([name, data]) => ({ name, data }))));
+  const out = await run(lying, '--offline');
+  assert.equal(out.status, 1, out.stdout);
+  assert.match(out.stdout, /its step does not carry this hash in output_hash/);
+
+  // A ZIP that is not a pack is not a trace.
+  const other = path.join(dir, 'other.zip');
+  writeFileSync(other, writeZip([{ name: 'x.txt', data: Buffer.from('x') }]));
+  assert.equal((await run(other, '--offline')).status, 1);
+});
+
+test('a pack whose evidence was kept for another trace, or that holds a name twice, fails; a pack takes no --evidence', async () => {
+  const list = evidenceRecords();
+  const dir = scratch();
+  const zip = readZip(readFileSync(writePack(dir, list)));
+  zip.set('evidence/index.json', Buffer.from(JSON.stringify({ ...EVIDENCE_INDEX, trace_id: '22222222-2222-4222-8222-222222222222' })));
+  const foreign = path.join(dir, 'foreign.zip');
+  writeFileSync(foreign, writeZip([...zip].map(([name, data]) => ({ name, data }))));
+  const out = await run(foreign, '--offline');
+  assert.equal(out.status, 1, out.stdout);
+  assert.match(out.stdout, /kept for another trace: not compared/);
+  assert.match(out.stdout, /VERIFICATION FAILED — the evidence was kept for another trace/);
+  assert.doesNotMatch(out.stdout, / ✓ evidence/);
+
+  // Two trace.json: one shown by an unzip tool, the other checked. Refused.
+  const twice = path.join(dir, 'twice.zip');
+  const entries = [...readZip(readFileSync(writePack(scratch(), list)))].map(([name, data]) => ({ name, data }));
+  writeFileSync(twice, writeZip([...entries, { name: 'trace.json', data: Buffer.from('{}') }]));
+  const doubled = await run(twice, '--offline');
+  assert.equal(doubled.status, 1, doubled.stdout);
+  assert.match(doubled.stdout, /twice/);
+
+  assert.equal((await run(writePack(scratch(), list), '--offline', `--evidence=${dir}`)).status, 2);
+});
+
+test('a pack with a name a pack does not have fails before it is unpacked; a computed hash is not evidence; one file named a thousand times is hashed once', async () => {
+  const list = evidenceRecords();
+  const entries = [...readZip(readFileSync(writePack(scratch(), list)))].map(([name, data]) => ({ name, data }));
+  for (const name of ['Trace.json', `evidence\\files\\${sha(PAGE)}`, '../x']) {
+    const file = path.join(scratch(), 'odd.zip');
+    writeFileSync(file, writeZip([...entries, { name, data: Buffer.from('forged') }]));
+    const out = await run(file, '--offline');
+    assert.equal(out.status, 1, out.stdout);
+    assert.match(out.stdout, /does not: refused/);
+  }
+
+  const close = list.at(-1);
+  const dir = scratch();
+  const zip = readZip(readFileSync(writePack(dir, list)));
+  zip.set('evidence/index.json', Buffer.from(JSON.stringify({ ...EVIDENCE_INDEX, items: [{ sequence: list.length - 1, field: 'action_detail.session_hash', sha256: close.action_detail.session_hash }] })));
+  zip.set(`evidence/files/${close.action_detail.session_hash}`, Buffer.from('anything'));
+  const computed = path.join(dir, 'computed.zip');
+  writeFileSync(computed, writeZip([...zip].map(([name, data]) => ({ name, data }))));
+  const out = await run(computed, '--offline');
+  assert.equal(out.status, 1, out.stdout);
+  assert.doesNotMatch(out.stdout, / ✓ evidence/);
+
+  const many = readZip(readFileSync(writePack(dir, list)));
+  const items = [...EVIDENCE_INDEX.items, ...Array.from({ length: 1000 }, (_, n) => ({ sequence: 1000 + n, field: 'output_hash', sha256: sha(REPORT) }))];
+  many.set('evidence/index.json', Buffer.from(JSON.stringify({ ...EVIDENCE_INDEX, items })));
+  const manyFile = path.join(dir, 'many.zip');
+  writeFileSync(manyFile, writeZip([...many].map(([name, data]) => ({ name, data }))));
+  // A file the index does not name, under a step's hash: it would pass for that step's evidence once unzipped.
+  const close3 = list[3].action_detail.reasoning_hash;
+  const unlisted = readZip(readFileSync(writePack(scratch(), list)));
+  unlisted.set(`evidence/files/${close3}`, Buffer.from('FORGED REASONING'));
+  const unlistedFile = path.join(dir, 'unlisted.zip');
+  writeFileSync(unlistedFile, writeZip([...unlisted].map(([name, data]) => ({ name, data }))));
+  const refused = await run(unlistedFile, '--offline');
+  assert.equal(refused.status, 1, refused.stdout);
+  assert.match(refused.stdout, /which its index does not name/);
+
+  // An extra field (an Info-ZIP Unicode path could rename an entry for unzip): not a pack.
+  const plainPack = readFileSync(writePack(scratch(), list));
+  const at = plainPack.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+  const withExtra = Buffer.from(plainPack);
+  withExtra.writeUInt16LE(4, at + 30);
+  const extraFile = path.join(dir, 'extra.zip');
+  writeFileSync(extraFile, withExtra);
+  assert.equal((await run(extraFile, '--offline')).status, 1);
+
+  // A listed file whose entry is damaged (its CRC changed in both headers): a failed check, no crash.
+  const damaged = Buffer.from(readFileSync(writePack(scratch(), list)));
+  const target = Buffer.from(`evidence/files/${sha(PAGE)}`);
+  for (const [signature, crcAt] of [[[0x50, 0x4b, 0x03, 0x04], 14], [[0x50, 0x4b, 0x01, 0x02], 16]]) {
+    for (let at = damaged.indexOf(Buffer.from(signature)); at >= 0; at = damaged.indexOf(Buffer.from(signature), at + 4)) {
+      const nameAt = signature[2] === 3 ? at + 30 : at + 46;
+      if (damaged.subarray(nameAt, nameAt + target.length).equals(target)) damaged.writeUInt32LE((damaged.readUInt32LE(at + crcAt) ^ 1) >>> 0, at + crcAt);
+    }
+  }
+  const damagedFile = path.join(dir, 'damaged.zip');
+  writeFileSync(damagedFile, damaged);
+  const crashed = await run(damagedFile, '--offline');
+  assert.equal(crashed.status, 1, crashed.stdout + crashed.stderr);
+  assert.match(crashed.stdout, /damaged in the pack/);
+  assert.doesNotMatch(crashed.stdout + crashed.stderr, /at .*evidence\.mjs/);
+
+  const started = Date.now();
+  const slow = await run(manyFile, '--offline');
+  assert.equal(slow.status, 1, slow.stdout);
+  assert.ok(Date.now() - started < 5000);
+});
+
+test('--evidence=<dir> checks a trace.json against a folder of kept files', async () => {
+  const dir = scratch();
+  const list = evidenceRecords();
+  const file = write(dir, visible(list));
+  const folder = path.join(dir, 'evidence');
+  mkdirSync(path.join(folder, 'files'), { recursive: true });
+  writeFileSync(path.join(folder, 'index.json'), JSON.stringify(EVIDENCE_INDEX));
+  for (const [hash, bytes] of evidenceFiles) writeFileSync(path.join(folder, 'files', hash), bytes);
+  const out = await run(file, '--offline', `--evidence=${folder}`);
+  assert.equal(out.status, 0, out.stdout);
+  assert.match(out.stdout, /2 of 3 content hash\(es\) have their exact file/);
+  assert.equal((await run(file, '--offline', `--evidence=${path.join(dir, 'nowhere')}`)).status, 2);
 });

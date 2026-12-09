@@ -124,7 +124,20 @@ $ sellat-verify trace trace.json --fetch --receipts=receipts.jsonl   # and the r
 $ sellat-verify trace trace.json --fetch --last   # only the record the chain ends at (faster)
 $ sellat-verify trace trace.json --proofs=./proofs
 $ sellat-verify trace trace.jsonl --offline       # the chain and the signatures, no date
+$ sellat-verify trace report-q3.zip --fetch       # a pack: the trace, the files behind its hashes, its receipts
+$ sellat-verify trace trace.json --evidence=./evidence-folder --fetch
 ```
+
+**Evidence.** A step's hashes (`response_hash`, `output_hash`, …) are only
+worth something next to the bytes they were computed from. A pack made by
+`sellat trace pack` is a ZIP of `trace.json`, those files
+(`evidence/files/<sha256>`, with `evidence/index.json` saying which step and
+field each one backs) and the receipts the agent was handed; `--evidence=<dir>`
+reads the same folder without the ZIP. Every file must hash to its name and
+be the one its step recorded in that field, or the verification fails; the
+verdict says how many of the trace's content hashes have their file and
+which do not. It shows which exact bytes a hash is of — not that a tool
+really answered them, nor that the agent was right.
 
 **Signatures.** Sellat signs every record of a trace when it arrives: each
 carries `sig_alg` (`ES256`), `signer_kid` (the RFC 7638 thumbprint of the

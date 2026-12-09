@@ -563,7 +563,7 @@ test('options that would quietly skip a check are refused: an empty value, the s
   const none = await run(file, '--offline', `--receipts=${empty}`);
   assert.equal(none.status, 4, none.stdout);
   assert.match(none.stdout, /\? receipts\s+the file holds none/);
-  assert.doesNotMatch(none.stdout, /receipts held match/);
+  assert.doesNotMatch(none.stdout, /receipts (given|held) match/);
 });
 
 test('a file cannot make the verifier grind: a recorder address of slashes is read in no time', async () => {
