@@ -491,11 +491,13 @@ export async function runTrace(args) {
   if (evidence) {
     const report = checkEvidence(evidence.index, entries, evidence.read);
     const field = (name) => plain(String(name).replace(/^action_detail\./, ''));
-    for (const item of report.items) {
-      if (item.file === 'ok' && item.step === 'matches') continue;
+    // A lying index can name a million items: the first few are told, then the count.
+    const bad = report.items.filter((item) => !(item.file === 'ok' && item.step === 'matches'));
+    for (const item of bad.slice(0, 20)) {
       const mark = item.file === 'ok' && item.step === 'hidden' ? '·' : '✗';
       const why =
         item.step === 'other-trace' ? 'it was kept for another trace: not compared'
+        : item.step === 'repeated' ? 'a second file for one step and field: not compared'
         : item.file === 'missing' ? 'the file is not there'
         : item.file === 'changed' ? 'the file does not hash to its name: it was changed'
         : item.step === 'hidden' ? 'its step is hidden on this copy: not compared'
@@ -503,6 +505,7 @@ export async function runTrace(args) {
         : `its step does not carry this hash in ${field(item.field)}`;
       console.log(` ${mark} ${`evidence ${plain(item.sequence)}`.padEnd(22)} ${field(item.field)} ${plain(String(item.sha256).slice(0, 10))}…: ${why}`);
     }
+    if (bad.length > 20) console.log(` · and ${bad.length - 20} more evidence item(s) like these`);
     const total = report.matched + report.uncovered.length;
     if (report.matched) console.log(` ✓ evidence               ${report.matched} of ${total} content hash(es) have their exact file in ${evidence.where}: each is the one its step recorded`);
     else console.log(` ? evidence               none of the ${total} content hash(es) has its file in ${evidence.where}`);
@@ -642,7 +645,7 @@ export async function runTrace(args) {
   }
   const signedNote =
     signs.state === 'verified'
-      ? ` Every record carries the signature of ${recorder}${who.fromFile ? ', by the keys in the file given' : ''}${receiptsMatch ? ', and the receipts held match it' : ''}.${who.test ? ' A deployment for trials, not the service.' : ''}`
+      ? ` Every record carries the signature of ${recorder}${who.fromFile ? ', by the keys in the file given' : ''}${receiptsMatch ? (options.receiptsFile ? ', and the receipts given match it' : ", and the pack's own receipts match it") : ''}.${who.test ? ' A deployment for trials, not the service.' : ''}`
       : ` Its records are not signed${predates ? `: its dates are what show it was recorded before ${recorder} began to sign, and not rewritten since` : ': its dates are what show it was not rewritten'}.`;
   console.log(`\nVERIFIED — the chain is intact and closed, ${when}, and every record was anchored within minutes of the time it states.${signedNote}${evidenceNote}`);
   return 0;

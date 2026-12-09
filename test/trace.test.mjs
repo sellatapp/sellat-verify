@@ -522,8 +522,8 @@ test('a signed trace, every record dated: VERIFIED says whose signatures, and th
   writeFileSync(receipts, SIGNED.map(jcs).join('\n') + '\n');
   const held = await run(file, `--proofs=${path.join(dir, 'proofs')}`, `--rpc=${rpc}`, `--receipts=${receipts}`);
   assert.equal(held.status, 0, held.stdout);
-  assert.match(held.stdout, /, and the receipts held match it\./);
-  assert.doesNotMatch(out.stdout, /receipts held match/);
+  assert.match(held.stdout, /, and the receipts given match it\./);
+  assert.doesNotMatch(out.stdout, /receipts (given|held) match|pack's own receipts match/);
 });
 
 test('a signed trace with one forged, unsigned record anchored in time is still refused', async () => {
@@ -650,6 +650,39 @@ test('a pack whose evidence was kept for another trace, or that holds a name twi
   assert.match(doubled.stdout, /twice/);
 
   assert.equal((await run(writePack(scratch(), list), '--offline', `--evidence=${dir}`)).status, 2);
+});
+
+test('a pack with a name a pack does not have fails before it is unpacked; a computed hash is not evidence; one file named a thousand times is hashed once', async () => {
+  const list = evidenceRecords();
+  const entries = [...readZip(readFileSync(writePack(scratch(), list)))].map(([name, data]) => ({ name, data }));
+  for (const name of ['Trace.json', `evidence\\files\\${sha(PAGE)}`, '../x']) {
+    const file = path.join(scratch(), 'odd.zip');
+    writeFileSync(file, writeZip([...entries, { name, data: Buffer.from('forged') }]));
+    const out = await run(file, '--offline');
+    assert.equal(out.status, 1, out.stdout);
+    assert.match(out.stdout, /does not: refused/);
+  }
+
+  const close = list.at(-1);
+  const dir = scratch();
+  const zip = readZip(readFileSync(writePack(dir, list)));
+  zip.set('evidence/index.json', Buffer.from(JSON.stringify({ ...EVIDENCE_INDEX, items: [{ sequence: list.length - 1, field: 'action_detail.session_hash', sha256: close.action_detail.session_hash }] })));
+  zip.set(`evidence/files/${close.action_detail.session_hash}`, Buffer.from('anything'));
+  const computed = path.join(dir, 'computed.zip');
+  writeFileSync(computed, writeZip([...zip].map(([name, data]) => ({ name, data }))));
+  const out = await run(computed, '--offline');
+  assert.equal(out.status, 1, out.stdout);
+  assert.doesNotMatch(out.stdout, / ✓ evidence/);
+
+  const many = readZip(readFileSync(writePack(dir, list)));
+  const items = [...EVIDENCE_INDEX.items, ...Array.from({ length: 1000 }, (_, n) => ({ sequence: 1000 + n, field: 'output_hash', sha256: sha(REPORT) }))];
+  many.set('evidence/index.json', Buffer.from(JSON.stringify({ ...EVIDENCE_INDEX, items })));
+  const manyFile = path.join(dir, 'many.zip');
+  writeFileSync(manyFile, writeZip([...many].map(([name, data]) => ({ name, data }))));
+  const started = Date.now();
+  const slow = await run(manyFile, '--offline');
+  assert.equal(slow.status, 1, slow.stdout);
+  assert.ok(Date.now() - started < 5000);
 });
 
 test('--evidence=<dir> checks a trace.json against a folder of kept files', async () => {

@@ -259,7 +259,12 @@ trace is the exact bytes behind those hashes, kept by whoever recorded them:
 
 `field` is `input_hash`, `output_hash` or `action_detail.<key>`. An item is
 **backed** when `files/<sha256>` hashes to `sha256` and the entry at
-`sequence` is a record whose `field` equals `sha256`. A file that is missing
+`sequence` is a record whose `field` is a content hash (as above: never
+`session_hash`) equal to `sha256`. A place and field are named by one item
+only; a second one is never a match. An index whose `trace_id` is not the
+records' `session_id` backs nothing and fails. An index holds at most 100 000
+items; a kept file is read only if it is a regular file (not a link) of at
+most 1 GB. A file that is missing
 or does not hash to its name, or a visible record that does not carry the
 item's hash in its field (or no entry at that place), fails the
 verification. An item whose entry is withheld cannot be compared and is
@@ -270,7 +275,14 @@ A **pack** is a ZIP (entries stored or deflated) holding `trace.json` (a
 `sellat-trace-export/1` file), `evidence/index.json`, `evidence/files/<sha256>`,
 optionally `receipts.jsonl` (the signed records the agent was handed, checked
 as `--receipts`) and `LEEME.txt`. A pack made from a trace whose link hides
-steps writes them as `withheld` and holds no evidence for them.
+steps writes them as `withheld` and holds no evidence for them; its index
+carries no local file names.
+
+A pack is read strictly, so that every tool that opens it sees the files the
+verifier checked: any other entry name (a case variant, a backslash or `..`
+path), two names equal but for case, an encrypted entry, or a local header
+whose name, method or size differs from the central directory, makes it not a
+pack. It unpacks to at most 1 GB.
 
 Evidence shows which exact bytes a hash is of. It does not show that a tool
 returned those bytes, nor that the agent's conclusions are right.

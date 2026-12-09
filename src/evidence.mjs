@@ -29,7 +29,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
@@ -40,6 +40,25 @@ export const PACK_FORMAT = 'sellat-trace-pack/1';
 const TRACE_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SHA256 = /^[0-9a-f]{64}$/;
 const isObject = (value) => typeof value === 'object' && value !== null && !Array.isArray(value);
+/** An index longer than this is not one the CLI wrote. */
+export const INDEX_ITEMS_MAX = 100000;
+const INDEX_BYTES_MAX = 64 * 1024 * 1024;
+/** The largest kept file read back: what a pack may unpack to. */
+const KEPT_BYTES_MAX = 1024 * 1024 * 1024;
+
+/** A regular file of at most `max` bytes, read; null otherwise (missing, a link, a device, too big). */
+function readRegular(path, max) {
+  try {
+    const stat = lstatSync(path);
+    if (!stat.isFile() || stat.size > max) return null;
+    return readFileSync(path);
+  } catch {
+    return null;
+  }
+}
+
+/** Whether an index is one: the format, an item list of a sane length. */
+const isIndex = (index) => isObject(index) && index.format === EVIDENCE_FORMAT && Array.isArray(index.items) && index.items.length <= INDEX_ITEMS_MAX;
 export const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 
 /**
@@ -97,10 +116,11 @@ export function evidenceDir(traceId, env = process.env) {
 export function readIndex(dir, traceId = null) {
   const path = join(dir, 'index.json');
   if (!existsSync(path)) return { format: EVIDENCE_FORMAT, trace_id: traceId, items: [] };
+  const bytes = readRegular(path, INDEX_BYTES_MAX);
+  if (!bytes) return null;
   try {
-    const index = JSON.parse(readFileSync(path, 'utf8'));
-    if (!isObject(index) || index.format !== EVIDENCE_FORMAT || !Array.isArray(index.items)) return null;
-    return index;
+    const index = JSON.parse(bytes.toString('utf8'));
+    return isIndex(index) ? index : null;
   } catch {
     return null;
   }
@@ -108,12 +128,8 @@ export function readIndex(dir, traceId = null) {
 
 /** The bytes kept under a hash in a folder, or null. */
 export function readKept(dir, hash) {
-  if (!SHA256.test(String(hash))) return null;
-  try {
-    return readFileSync(join(dir, 'files', hash));
-  } catch {
-    return null;
-  }
+  if (typeof hash !== 'string' || !SHA256.test(hash)) return null;
+  return readRegular(join(dir, 'files', hash), KEPT_BYTES_MAX);
 }
 
 /**
@@ -121,42 +137,87 @@ export function readKept(dir, hash) {
  * recorded at `sequence` of the trace. Returns `{ dir, kept, problem }`; never
  * throws. Kept again (a retried step), nothing is duplicated.
  */
+/** Holds `<dir>/index.lock` while `work` runs: steps of one trace kept in parallel do not lose each other's lines. */
+const LOCK_WAIT_MS = 10000;
+const LOCK_STALE_MS = 30000;
+const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+function withLock(dir, work) {
+  const lock = join(dir, 'index.lock');
+  const until = Date.now() + LOCK_WAIT_MS;
+  for (;;) {
+    try {
+      closeSync(openSync(lock, 'wx', 0o600));
+      break;
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      try {
+        // A lock left by a process that died is taken over.
+        if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) rmSync(lock, { force: true });
+      } catch {
+        // Gone in between: try again.
+      }
+      if (Date.now() > until) throw new Error(`${lock} is held by another step: nothing was added to the index`);
+      pause(20 + Math.floor(Math.random() * 30));
+    }
+  }
+  try {
+    return work();
+  } finally {
+    rmSync(lock, { force: true });
+  }
+}
+
 export function keepEvidence(traceId, sequence, items, env = process.env) {
   const dir = evidenceDir(traceId, env);
   if (!dir) return { dir: null, kept: 0, problem: null };
   try {
     mkdirSync(join(dir, 'files'), { recursive: true, mode: 0o700 });
-    const index = readIndex(dir, String(traceId).toLowerCase());
-    if (!index) return { dir, kept: 0, problem: `${join(dir, 'index.json')} cannot be read: nothing was added to it.` };
-    let kept = 0;
-    for (const item of items) {
-      const hash = sha256(item.bytes);
-      const target = join(dir, 'files', hash);
-      if (!existsSync(target)) {
-        const temp = `${target}.${randomUUID()}.tmp`;
-        writeFileSync(temp, item.bytes, { mode: 0o600 });
-        renameSync(temp, target);
-      }
-      const same = index.items.some((one) => one.sequence === sequence && one.field === item.field && one.sha256 === hash);
-      if (!same) {
-        index.items.push({
-          sequence,
-          field: item.field,
-          sha256: hash,
-          size: item.bytes.length,
-          ...(item.name ? { name: String(item.name).slice(0, 200) } : {}),
-          kept_at: new Date().toISOString(),
-        });
-      }
-      kept += 1;
-    }
-    index.items.sort((a, b) => a.sequence - b.sequence || String(a.field).localeCompare(String(b.field)));
-    const temp = join(dir, `index.json.${randomUUID()}.tmp`);
-    writeFileSync(temp, JSON.stringify(index, null, 2) + '\n', { mode: 0o600 });
-    renameSync(temp, join(dir, 'index.json'));
-    return { dir, kept, problem: null };
+    return withLock(dir, () => keepLocked(dir, traceId, sequence, items));
   } catch (error) {
     return { dir, kept: 0, problem: `the evidence was not kept in ${dir}: ${error.message}` };
+  }
+}
+
+function keepLocked(dir, traceId, sequence, items) {
+  const index = readIndex(dir, String(traceId).toLowerCase());
+  if (!index) return { dir, kept: 0, problem: `${join(dir, 'index.json')} cannot be read: nothing was added to it.` };
+  let kept = 0;
+  for (const item of items) {
+    const hash = sha256(item.bytes);
+    const target = join(dir, 'files', hash);
+    if (!existsSync(target)) {
+      const temp = `${target}.${randomUUID()}.tmp`;
+      writeFileSync(temp, item.bytes, { mode: 0o600 });
+      renameSync(temp, target);
+    }
+    const same = index.items.some((one) => one.sequence === sequence && one.field === item.field && one.sha256 === hash);
+    if (!same) {
+      index.items.push({
+        sequence,
+        field: item.field,
+        sha256: hash,
+        size: item.bytes.length,
+        ...(item.name ? { name: String(item.name).slice(0, 200) } : {}),
+        kept_at: new Date().toISOString(),
+      });
+    }
+    kept += 1;
+  }
+  index.items.sort((a, b) => a.sequence - b.sequence || String(a.field).localeCompare(String(b.field)));
+  const temp = join(dir, `index.json.${randomUUID()}.tmp`);
+  writeFileSync(temp, JSON.stringify(index, null, 2) + '\n', { mode: 0o600 });
+  renameSync(temp, join(dir, 'index.json'));
+  return { dir, kept, problem: null };
+}
+
+/** Files kept in a folder that its index does not name: kept, but no step is tied to them. */
+export function unlistedFiles(dir, index) {
+  const listed = new Set((index?.items ?? []).map((item) => item?.sha256));
+  try {
+    return readdirSync(join(dir, 'files')).filter((name) => SHA256.test(name) && !listed.has(name));
+  } catch {
+    return [];
   }
 }
 
@@ -201,14 +262,42 @@ export function checkEvidence(index, entries, read) {
   const listed = Array.isArray(index?.items) ? index.items : [];
   const indexId = typeof index?.trace_id === 'string' ? index.trace_id.toLowerCase() : null;
   const foreign = listed.length > 0 && traceIds.size > 0 && (indexId === null || !traceIds.has(indexId));
+  // Each file is read and hashed once, however many items name it.
+  const files = new Map();
+  const fileState = (hash) => {
+    if (!hash) return 'missing';
+    if (!files.has(hash)) {
+      const bytes = read(hash);
+      files.set(hash, bytes === null || bytes === undefined ? 'missing' : sha256(bytes) === hash ? 'ok' : 'changed');
+    }
+    return files.get(hash);
+  };
+  const places = new Set();
+  const text = (value, max) => (typeof value === 'string' ? value.slice(0, max) : null);
   const items = listed.map((raw) => {
     const item = isObject(raw) ? raw : {};
     const hash = typeof item.sha256 === 'string' && SHA256.test(item.sha256) ? item.sha256 : null;
-    const bytes = hash ? read(hash) : null;
-    const file = bytes === null || bytes === undefined ? 'missing' : sha256(bytes) === hash ? 'ok' : 'changed';
-    const at = Number.isSafeInteger(item.sequence) ? bySequence.get(item.sequence) : undefined;
-    const step = foreign ? 'other-trace' : !at ? 'absent' : at.withheld ? 'hidden' : fieldValue(at.record, item.field) === hash ? 'matches' : 'differs';
-    return { ...item, file, step };
+    const sequence = Number.isSafeInteger(item.sequence) ? item.sequence : null;
+    const field = text(item.field, 200);
+    const file = fileState(hash);
+    const at = sequence === null ? undefined : bySequence.get(sequence);
+    // A step's field holds one hash: a second item for the same place and field is never a match.
+    const place = `${sequence}|${field}`;
+    const again = places.has(place);
+    places.add(place);
+    // Only a content hash is evidence: session_hash and the like are computed, not kept.
+    const carries = at?.record ? hashFields(at.record).some((one) => one.field === field && one.sha256 === hash) : false;
+    const step = foreign ? 'other-trace' : !at ? 'absent' : at.withheld ? 'hidden' : again ? 'repeated' : carries ? 'matches' : 'differs';
+    return {
+      sequence,
+      field,
+      sha256: hash ?? text(item.sha256, 64),
+      size: Number.isSafeInteger(item.size) ? item.size : null,
+      ...(typeof item.name === 'string' ? { name: item.name.slice(0, 200) } : {}),
+      ...(typeof item.kept_at === 'string' ? { kept_at: item.kept_at.slice(0, 40) } : {}),
+      file,
+      step,
+    };
   });
   const backed = new Set(items.filter((item) => item.file === 'ok' && item.step === 'matches').map((item) => `${item.sequence}|${item.field}`));
   const uncovered = [];
@@ -299,7 +388,7 @@ const UNZIP_MAX = 1024 * 1024 * 1024;
  * The files of a ZIP as a Map name → Buffer (stored or deflated entries, read
  * from the central directory). Throws on anything it cannot read whole.
  */
-export function readZip(buffer) {
+export function readZip(buffer, { allow = null } = {}) {
   let end = -1;
   for (let i = buffer.length - 22; i >= Math.max(0, buffer.length - 22 - 65535); i -= 1) {
     if (buffer.readUInt32LE(i) === 0x06054b50) {
@@ -311,6 +400,7 @@ export function readZip(buffer) {
   const count = buffer.readUInt16LE(end + 10);
   let at = buffer.readUInt32LE(end + 16);
   const files = new Map();
+  const seen = new Set();
   let total = 0;
   // Every read stays inside the buffer: a field that points outside it is a damaged ZIP.
   const inside = (from, length) => {
@@ -319,6 +409,7 @@ export function readZip(buffer) {
   for (let n = 0; n < count; n += 1) {
     inside(at, 46);
     if (buffer.readUInt32LE(at) !== 0x02014b50) throw new Error('the ZIP directory is damaged');
+    const flags = buffer.readUInt16LE(at + 8);
     const method = buffer.readUInt16LE(at + 10);
     const crc = buffer.readUInt32LE(at + 16);
     const compressed = buffer.readUInt32LE(at + 20);
@@ -330,14 +421,24 @@ export function readZip(buffer) {
     inside(at + 46, nameLength + extraLength + commentLength);
     const name = buffer.subarray(at + 46, at + 46 + nameLength).toString('utf8');
     at += 46 + nameLength + extraLength + commentLength;
+    if (flags & 1) throw new Error(`the ZIP entry ${name} is encrypted: not an evidence pack`);
+    if (allow && !allow(name)) throw new Error(`the ZIP holds ${name}, which an evidence pack does not: refused`);
     if (name.endsWith('/')) continue;
-    // Two entries with one name: a reader would show one and check the other.
-    if (files.has(name)) throw new Error(`the ZIP holds ${name} twice: not an evidence pack`);
+    // Two entries with one name, even told apart only by case: a reader would show one and check the other.
+    if (seen.has(name.toLowerCase())) throw new Error(`the ZIP holds ${name} twice: not an evidence pack`);
+    seen.add(name.toLowerCase());
     total += size;
     if (total > UNZIP_MAX) throw new Error('the ZIP unpacks to more than 1 GB: not an evidence pack');
     inside(localAt, 30);
     if (buffer.readUInt32LE(localAt) !== 0x04034b50) throw new Error(`the ZIP entry ${name} is damaged`);
-    const dataAt = localAt + 30 + buffer.readUInt16LE(localAt + 26) + buffer.readUInt16LE(localAt + 28);
+    // The local header must say what the directory says: one entry, read one way by every tool.
+    const localFlags = buffer.readUInt16LE(localAt + 6);
+    const localNameLength = buffer.readUInt16LE(localAt + 26);
+    inside(localAt + 30, localNameLength);
+    const sameName = buffer.subarray(localAt + 30, localAt + 30 + localNameLength).toString('utf8') === name;
+    const sameSize = localFlags & 8 ? true : buffer.readUInt32LE(localAt + 18) === compressed;
+    if (!sameName || buffer.readUInt16LE(localAt + 8) !== method || !sameSize || (localFlags & 1)) throw new Error(`the ZIP entry ${name} says one thing in its header and another in the directory`);
+    const dataAt = localAt + 30 + localNameLength + buffer.readUInt16LE(localAt + 28);
     inside(dataAt, compressed);
     const raw = buffer.subarray(dataAt, dataAt + compressed);
     let data;
@@ -405,8 +506,11 @@ export function packEvidence({ traceJson, index, read, receipts = null }) {
  * A pack read back: `{ traceText, index, read, receipts }`. Throws when the ZIP
  * is not a pack (no trace.json, no readable index).
  */
+const PACK_NAMES = new Set(['LEEME.txt', 'trace.json', 'evidence/index.json', 'receipts.jsonl', 'evidence/', 'evidence/files/']);
+const isPackName = (name) => PACK_NAMES.has(name) || /^evidence\/files\/[0-9a-f]{64}$/.test(name);
+
 export function openPack(buffer) {
-  const files = readZip(buffer);
+  const files = readZip(buffer, { allow: isPackName });
   const trace = files.get('trace.json');
   if (!trace) throw new Error('this ZIP has no trace.json: it is not a Sellat Trace evidence pack');
   const indexBytes = files.get('evidence/index.json');
@@ -417,7 +521,7 @@ export function openPack(buffer) {
     } catch {
       throw new Error('the pack\'s evidence/index.json cannot be read');
     }
-    if (!isObject(index) || index.format !== EVIDENCE_FORMAT || !Array.isArray(index.items)) throw new Error('the pack\'s evidence/index.json is not sellat-trace-evidence/1');
+    if (!isIndex(index)) throw new Error('the pack\'s evidence/index.json is not sellat-trace-evidence/1');
   }
   return {
     traceText: trace.toString('utf8'),
