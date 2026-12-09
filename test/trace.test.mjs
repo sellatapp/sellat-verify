@@ -616,6 +616,7 @@ test('a pack whose file was swapped, or whose evidence names a hash its step doe
   const zip = readZip(readFileSync(writePack(dir, list)));
   const index = { ...EVIDENCE_INDEX, items: [{ sequence: 2, field: 'output_hash', sha256: sha(PAGE), size: PAGE.length }] };
   zip.set('evidence/index.json', Buffer.from(JSON.stringify(index)));
+  zip.delete(`evidence/files/${sha(REPORT)}`);
   const lying = path.join(dir, 'lying.zip');
   writeFileSync(lying, writeZip([...zip].map(([name, data]) => ({ name, data }))));
   const out = await run(lying, '--offline');
@@ -679,6 +680,25 @@ test('a pack with a name a pack does not have fails before it is unpacked; a com
   many.set('evidence/index.json', Buffer.from(JSON.stringify({ ...EVIDENCE_INDEX, items })));
   const manyFile = path.join(dir, 'many.zip');
   writeFileSync(manyFile, writeZip([...many].map(([name, data]) => ({ name, data }))));
+  // A file the index does not name, under a step's hash: it would pass for that step's evidence once unzipped.
+  const close3 = list[3].action_detail.reasoning_hash;
+  const unlisted = readZip(readFileSync(writePack(scratch(), list)));
+  unlisted.set(`evidence/files/${close3}`, Buffer.from('FORGED REASONING'));
+  const unlistedFile = path.join(dir, 'unlisted.zip');
+  writeFileSync(unlistedFile, writeZip([...unlisted].map(([name, data]) => ({ name, data }))));
+  const refused = await run(unlistedFile, '--offline');
+  assert.equal(refused.status, 1, refused.stdout);
+  assert.match(refused.stdout, /which its index does not name/);
+
+  // An extra field (an Info-ZIP Unicode path could rename an entry for unzip): not a pack.
+  const plainPack = readFileSync(writePack(scratch(), list));
+  const at = plainPack.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02]));
+  const withExtra = Buffer.from(plainPack);
+  withExtra.writeUInt16LE(4, at + 30);
+  const extraFile = path.join(dir, 'extra.zip');
+  writeFileSync(extraFile, withExtra);
+  assert.equal((await run(extraFile, '--offline')).status, 1);
+
   const started = Date.now();
   const slow = await run(manyFile, '--offline');
   assert.equal(slow.status, 1, slow.stdout);

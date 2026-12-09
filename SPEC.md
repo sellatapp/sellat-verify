@@ -279,10 +279,17 @@ steps writes them as `withheld` and holds no evidence for them; its index
 carries no local file names.
 
 A pack is read strictly, so that every tool that opens it sees the files the
-verifier checked: any other entry name (a case variant, a backslash or `..`
-path), two names equal but for case, an encrypted entry, or a local header
-whose name, method or size differs from the central directory, makes it not a
-pack. It unpacks to at most 1 GB.
+verifier checked. It is not a pack if it holds: any other entry name (a case
+variant, a backslash or `..` path); two names equal but for case; an
+evidence file its index does not name; an extra field or a comment (an
+Info-ZIP Unicode path could rename an entry for `unzip`); a flag other than
+UTF-8 (no encryption, no data descriptor); a local header that differs from
+the central directory in anything; entries that are not back to back from
+the start of the file, a directory not right after them, or anything after
+the end record. Caps, checked on the declared size before anything is
+unpacked: `trace.json` and `receipts.jsonl` 32 MB, `evidence/index.json`
+8 MB, each evidence file 256 MB, 1 GB in all. Evidence files are unpacked one
+at a time, when checked.
 
 Evidence shows which exact bytes a hash is of. It does not show that a tool
 returned those bytes, nor that the agent's conclusions are right.
