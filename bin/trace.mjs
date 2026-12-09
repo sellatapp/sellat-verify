@@ -12,6 +12,10 @@
  *      is said, and is never «verified». With --receipts, the signed records
  *      an agent was handed are compared with the trace shown: a chain
  *      rewritten after the fact contradicts them.
+ *   2b. The evidence, when there is some: a pack (`sellat trace pack`, a ZIP
+ *      of trace.json, the exact files behind its hashes and its receipts) or
+ *      --evidence=<dir>. Every file must hash to its name and be the one its
+ *      step recorded, in that field (`src/evidence.mjs`).
  *   3. The dates, unless --offline: every visible record's own proof
  *      (sellat-proof/2), checked against that record's hash, then every one
  *      of its anchors read from the chain; each record's stated time is
@@ -34,13 +38,15 @@
  * the record agree with it, never because of where it came from.
  */
 
+import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { checkAnchorOnChain, verifyProofOffline } from '../src/verify.mjs';
 import { checkReceipts, fromJsonl, readTraceFile, recordHash, verifyEntries } from '../src/trace.mjs';
 import { readKeysDocument, trustedKeys } from '../src/trace-keys.mjs';
+import { checkEvidence, looksLikeZip, openPack, readIndex, readKept } from '../src/evidence.mjs';
 
-export const TRACE_HELP = `Usage: sellat-verify trace <trace.json|trace.jsonl> [--proofs=<dir> | --fetch[=<base>]] [--receipts=<file>] [--keys=<file>] [--last] [--offline] [--rpc=<url>]
+export const TRACE_HELP = `Usage: sellat-verify trace <trace.json|trace.jsonl|pack.zip> [--proofs=<dir> | --fetch[=<base>]] [--receipts=<file>] [--evidence=<dir>] [--keys=<file>] [--last] [--offline] [--rpc=<url>]
 
 Checks a Sellat Trace: the chain of records (each one carries the SHA-256 of
 the one before it, in the format of the IETF draft «Agent Audit Trail»), the
@@ -59,7 +65,14 @@ one.
 
   <file>          the trace.json of a shared link or of "sellat trace show --out",
                   the saved answer of GET /api/v2/traces/{id} (the whole trace),
-                  or a .jsonl of records (which has no proof ids: chain only)
+                  or a .jsonl of records (which has no proof ids: chain only),
+                  or a pack .zip of "sellat trace pack": its trace, the exact
+                  files behind the trace's hashes, and its receipts
+  --evidence=<dir>  a folder of kept files ("sellat trace evidence": index.json
+                  and files/<sha256>), checked like a pack's: each file must
+                  be the one whose hash its step recorded. A file that is not
+                  fails the check. It shows which exact bytes a hash is of;
+                  not that a tool answered them, nor that the agent was right
   --receipts=<file>  the signed records the agent was handed as it worked, one
                   per line ("sellat trace receipts"): each must be the record
                   at its place in this trace — a hidden one included
@@ -94,7 +107,7 @@ Exit codes:
 
 const DEFAULT_FETCH_BASE = 'https://sellat.app/api/v2/proof';
 const KNOWN_FLAGS = new Set(['--help', '--offline', '--all', '--last', '--fetch']);
-const KNOWN_VALUES = new Set(['fetch', 'proofs', 'rpc', 'keys', 'receipts']);
+const KNOWN_VALUES = new Set(['fetch', 'proofs', 'rpc', 'keys', 'receipts', 'evidence']);
 const NETWORKS = { 1: 'Ethereum Mainnet', 137: 'Polygon Mainnet', 80002: 'Polygon Amoy TESTNET' };
 /** Networks whose date is evidence. Any other chain id, a test network included, is not. */
 const MAINNETS = new Set([1, 137]);
@@ -159,6 +172,7 @@ function parse(args) {
     rpc: value('rpc'),
     keysFile: value('keys'),
     receiptsFile: value('receipts'),
+    evidenceDir: value('evidence'),
   };
 }
 
@@ -297,13 +311,34 @@ export async function runTrace(args) {
 
   let entries;
   let proofIds;
-  let raw;
+  let bytes;
   try {
-    raw = await readFile(options.file, 'utf8');
+    bytes = await readFile(options.file);
   } catch (error) {
     // A file that cannot be opened is a usage error, as in `sellat trace verify` (third review).
     console.log(` ✗ could not open ${plain(options.file)}: ${plain(error.code ?? error.message)}`);
     return 2;
+  }
+  // A pack: the trace, the files behind its hashes, and the receipts its agent was handed.
+  let pack = null;
+  if (looksLikeZip(bytes)) {
+    try {
+      pack = openPack(bytes);
+    } catch (error) {
+      console.log(` ✗ ${plain(options.file)} is not a Sellat Trace pack: ${plain(error.message)}`);
+      return 1;
+    }
+  }
+  const raw = pack ? pack.traceText : bytes.toString('utf8');
+  let evidence = pack ? { index: pack.index, read: pack.read, where: 'the pack' } : null;
+  if (options.evidenceDir) {
+    // A folder with no index is a mistake to be told, not «no evidence».
+    const index = existsSync(join(options.evidenceDir, 'index.json')) ? readIndex(options.evidenceDir) : null;
+    if (!index) {
+      console.log(` ✗ could not read ${plain(options.evidenceDir)}/index.json as sellat-trace-evidence/1`);
+      return 2;
+    }
+    evidence = { index, read: (hash) => readKept(options.evidenceDir, hash), where: plain(options.evidenceDir) };
   }
   try {
     ({ entries, proofIds } = readTraceFile(raw));
@@ -337,6 +372,14 @@ export async function runTrace(args) {
     } catch (error) {
       console.log(` ✗ could not read ${plain(options.receiptsFile)}: ${plain(error.code ?? error.message)}`);
       return 2;
+    }
+  } else if (pack?.receipts) {
+    // The pack's own receipts, unless others are given.
+    try {
+      receipts = fromJsonl(pack.receipts);
+    } catch {
+      console.log(' ✗ the pack\'s receipts.jsonl cannot be read');
+      return 1;
     }
   }
 
@@ -437,6 +480,36 @@ export async function runTrace(args) {
   if (receiptsFailed) {
     console.log('\nVERIFICATION FAILED — the trace shown is not the one these receipts were given for: records were changed or removed after the recorder signed them.');
     return 1;
+  }
+
+  // The evidence: the exact files behind the trace's hashes, each against its step.
+  let evidenceNote = '';
+  if (evidence) {
+    const report = checkEvidence(evidence.index, entries, evidence.read);
+    const field = (name) => plain(String(name).replace(/^action_detail\./, ''));
+    for (const item of report.items) {
+      if (item.file === 'ok' && item.step === 'matches') continue;
+      const mark = item.file === 'ok' && item.step === 'hidden' ? '·' : '✗';
+      const why =
+        item.file === 'missing' ? 'the file is not there'
+        : item.file === 'changed' ? 'the file does not hash to its name: it was changed'
+        : item.step === 'hidden' ? 'its step is hidden on this copy: not compared'
+        : item.step === 'absent' ? 'the trace has no such step'
+        : `its step does not carry this hash in ${field(item.field)}`;
+      console.log(` ${mark} ${`evidence ${plain(item.sequence)}`.padEnd(22)} ${field(item.field)} ${plain(String(item.sha256).slice(0, 10))}…: ${why}`);
+    }
+    const total = report.matched + report.uncovered.length;
+    if (report.matched) console.log(` ✓ evidence               ${report.matched} of ${total} content hash(es) have their exact file in ${evidence.where}: each is the one its step recorded`);
+    else console.log(` ? evidence               none of the ${total} content hash(es) has its file in ${evidence.where}`);
+    if (report.uncovered.length) {
+      const list = report.uncovered.slice(0, 6).map((one) => `${plain(one.sequence)} ${field(one.field)}`).join(', ');
+      console.log(` · without evidence       ${list}${report.uncovered.length > 6 ? `, and ${report.uncovered.length - 6} more` : ''}: the step states the hash, no file shows its bytes`);
+    }
+    if (!report.ok) {
+      console.log('\nVERIFICATION FAILED — a file of the evidence is not the one its step recorded.');
+      return 1;
+    }
+    evidenceNote = report.matched ? ` ${report.matched} of its ${total} content hashes have their exact file (which bytes, not that a tool answered them).` : '';
   }
   /** An unsigned trace of a recorder that signs: it is «from before» only if its dates say so. */
   const predates = signs.state === 'none' && who.known && Boolean(who.signingSince);
@@ -566,6 +639,6 @@ export async function runTrace(args) {
     signs.state === 'verified'
       ? ` Every record carries the signature of ${recorder}${who.fromFile ? ', by the keys in the file given' : ''}${receiptsMatch ? ', and the receipts held match it' : ''}.${who.test ? ' A deployment for trials, not the service.' : ''}`
       : ` Its records are not signed${predates ? `: its dates are what show it was recorded before ${recorder} began to sign, and not rewritten since` : ': its dates are what show it was not rewritten'}.`;
-  console.log(`\nVERIFIED — the chain is intact and closed, ${when}, and every record was anchored within minutes of the time it states.${signedNote}`);
+  console.log(`\nVERIFIED — the chain is intact and closed, ${when}, and every record was anchored within minutes of the time it states.${signedNote}${evidenceNote}`);
   return 0;
 }

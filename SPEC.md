@@ -243,3 +243,34 @@ mainnet. When a proof has anchors on several networks, the earliest such
 date is used; a test network's only when there is no other, and then the
 trace is not verified.
 
+## 9. Evidence (`sellat-trace-evidence/1`) and packs (`sellat-trace-pack/1`)
+
+A record carries hashes of content: its `input_hash` and `output_hash`, and
+any `action_detail` value that is 64 lowercase hex characters (except
+`session_hash`, which is computed over the chain). The **evidence** of a
+trace is the exact bytes behind those hashes, kept by whoever recorded them:
+
+```
+<folder>/index.json        { "format": "sellat-trace-evidence/1", "trace_id": "…",
+                             "items": [ { "sequence": 1, "field": "action_detail.response_hash",
+                                          "sha256": "…", "size": 60, "name"?: "…", "kept_at"?: "…" } ] }
+<folder>/files/<sha256>    the bytes, named by their own SHA-256 (one file per distinct content)
+```
+
+`field` is `input_hash`, `output_hash` or `action_detail.<key>`. An item is
+**backed** when `files/<sha256>` hashes to `sha256` and the entry at
+`sequence` is a record whose `field` equals `sha256`. A file that is missing
+or does not hash to its name, or a visible record that does not carry the
+item's hash in its field (or no entry at that place), fails the
+verification. An item whose entry is withheld cannot be compared and is
+reported, not failed. Content hashes with no backed item are reported as
+without evidence.
+
+A **pack** is a ZIP (entries stored or deflated) holding `trace.json` (a
+`sellat-trace-export/1` file), `evidence/index.json`, `evidence/files/<sha256>`,
+optionally `receipts.jsonl` (the signed records the agent was handed, checked
+as `--receipts`) and `LEEME.txt`. A pack made from a trace whose link hides
+steps writes them as `withheld` and holds no evidence for them.
+
+Evidence shows which exact bytes a hash is of. It does not show that a tool
+returned those bytes, nor that the agent's conclusions are right.
