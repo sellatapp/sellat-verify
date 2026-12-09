@@ -628,6 +628,30 @@ test('a pack whose file was swapped, or whose evidence names a hash its step doe
   assert.equal((await run(other, '--offline')).status, 1);
 });
 
+test('a pack whose evidence was kept for another trace, or that holds a name twice, fails; a pack takes no --evidence', async () => {
+  const list = evidenceRecords();
+  const dir = scratch();
+  const zip = readZip(readFileSync(writePack(dir, list)));
+  zip.set('evidence/index.json', Buffer.from(JSON.stringify({ ...EVIDENCE_INDEX, trace_id: '22222222-2222-4222-8222-222222222222' })));
+  const foreign = path.join(dir, 'foreign.zip');
+  writeFileSync(foreign, writeZip([...zip].map(([name, data]) => ({ name, data }))));
+  const out = await run(foreign, '--offline');
+  assert.equal(out.status, 1, out.stdout);
+  assert.match(out.stdout, /kept for another trace: not compared/);
+  assert.match(out.stdout, /VERIFICATION FAILED — the evidence was kept for another trace/);
+  assert.doesNotMatch(out.stdout, / ✓ evidence/);
+
+  // Two trace.json: one shown by an unzip tool, the other checked. Refused.
+  const twice = path.join(dir, 'twice.zip');
+  const entries = [...readZip(readFileSync(writePack(scratch(), list)))].map(([name, data]) => ({ name, data }));
+  writeFileSync(twice, writeZip([...entries, { name: 'trace.json', data: Buffer.from('{}') }]));
+  const doubled = await run(twice, '--offline');
+  assert.equal(doubled.status, 1, doubled.stdout);
+  assert.match(doubled.stdout, /twice/);
+
+  assert.equal((await run(writePack(scratch(), list), '--offline', `--evidence=${dir}`)).status, 2);
+});
+
 test('--evidence=<dir> checks a trace.json against a folder of kept files', async () => {
   const dir = scratch();
   const list = evidenceRecords();

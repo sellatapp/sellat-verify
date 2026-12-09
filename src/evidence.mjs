@@ -182,6 +182,10 @@ export function listEvidence(env = process.env) {
  * 'absent' (no such step). `ok` is true when every file is intact and no
  * step contradicts it. `uncovered` lists the content hashes of the trace
  * that no kept file backs.
+ *
+ * Evidence kept for another trace is never compared: when the index names a
+ * trace other than the one the records belong to (or names none), every item
+ * is 'other-trace' and `ok` is false.
  */
 export function checkEvidence(index, entries, read) {
   const bySequence = new Map();
@@ -190,11 +194,20 @@ export function checkEvidence(index, entries, read) {
     if (isObject(entry.record)) bySequence.set(Number.isInteger(entry.record.sequence_number) ? entry.record.sequence_number : position, { record: entry.record });
     else if (isObject(entry.withheld)) bySequence.set(Number.isInteger(entry.withheld.sequence_number) ? entry.withheld.sequence_number : position, { withheld: true });
   });
-  const items = (index?.items ?? []).map((item) => {
-    const bytes = read(item.sha256);
-    const file = bytes === null ? 'missing' : sha256(bytes) === item.sha256 ? 'ok' : 'changed';
-    const at = bySequence.get(item.sequence);
-    const step = !at ? 'absent' : at.withheld ? 'hidden' : fieldValue(at.record, item.field) === item.sha256 ? 'matches' : 'differs';
+  const traceIds = new Set();
+  for (const entry of entries) {
+    if (isObject(entry) && isObject(entry.record) && typeof entry.record.session_id === 'string') traceIds.add(entry.record.session_id.toLowerCase());
+  }
+  const listed = Array.isArray(index?.items) ? index.items : [];
+  const indexId = typeof index?.trace_id === 'string' ? index.trace_id.toLowerCase() : null;
+  const foreign = listed.length > 0 && traceIds.size > 0 && (indexId === null || !traceIds.has(indexId));
+  const items = listed.map((raw) => {
+    const item = isObject(raw) ? raw : {};
+    const hash = typeof item.sha256 === 'string' && SHA256.test(item.sha256) ? item.sha256 : null;
+    const bytes = hash ? read(hash) : null;
+    const file = bytes === null || bytes === undefined ? 'missing' : sha256(bytes) === hash ? 'ok' : 'changed';
+    const at = Number.isSafeInteger(item.sequence) ? bySequence.get(item.sequence) : undefined;
+    const step = foreign ? 'other-trace' : !at ? 'absent' : at.withheld ? 'hidden' : fieldValue(at.record, item.field) === hash ? 'matches' : 'differs';
     return { ...item, file, step };
   });
   const backed = new Set(items.filter((item) => item.file === 'ok' && item.step === 'matches').map((item) => `${item.sequence}|${item.field}`));
@@ -206,7 +219,7 @@ export function checkEvidence(index, entries, read) {
     }
   }
   const ok = items.every((item) => item.file === 'ok' && (item.step === 'matches' || item.step === 'hidden'));
-  return { ok, items, uncovered, matched: backed.size };
+  return { ok: ok && !foreign, items, uncovered, matched: backed.size, foreign };
 }
 
 // --- ZIP (stored or deflated; no dependency) -----------------------------------
@@ -299,7 +312,12 @@ export function readZip(buffer) {
   let at = buffer.readUInt32LE(end + 16);
   const files = new Map();
   let total = 0;
+  // Every read stays inside the buffer: a field that points outside it is a damaged ZIP.
+  const inside = (from, length) => {
+    if (from < 0 || length < 0 || from + length > buffer.length) throw new Error('the ZIP is damaged: a field points outside the file');
+  };
   for (let n = 0; n < count; n += 1) {
+    inside(at, 46);
     if (buffer.readUInt32LE(at) !== 0x02014b50) throw new Error('the ZIP directory is damaged');
     const method = buffer.readUInt16LE(at + 10);
     const crc = buffer.readUInt32LE(at + 16);
@@ -309,13 +327,18 @@ export function readZip(buffer) {
     const extraLength = buffer.readUInt16LE(at + 30);
     const commentLength = buffer.readUInt16LE(at + 32);
     const localAt = buffer.readUInt32LE(at + 42);
+    inside(at + 46, nameLength + extraLength + commentLength);
     const name = buffer.subarray(at + 46, at + 46 + nameLength).toString('utf8');
     at += 46 + nameLength + extraLength + commentLength;
     if (name.endsWith('/')) continue;
+    // Two entries with one name: a reader would show one and check the other.
+    if (files.has(name)) throw new Error(`the ZIP holds ${name} twice: not an evidence pack`);
     total += size;
     if (total > UNZIP_MAX) throw new Error('the ZIP unpacks to more than 1 GB: not an evidence pack');
+    inside(localAt, 30);
     if (buffer.readUInt32LE(localAt) !== 0x04034b50) throw new Error(`the ZIP entry ${name} is damaged`);
     const dataAt = localAt + 30 + buffer.readUInt16LE(localAt + 26) + buffer.readUInt16LE(localAt + 28);
+    inside(dataAt, compressed);
     const raw = buffer.subarray(dataAt, dataAt + compressed);
     let data;
     if (method === 0) data = Buffer.from(raw);

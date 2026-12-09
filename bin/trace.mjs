@@ -331,6 +331,10 @@ export async function runTrace(args) {
   }
   const raw = pack ? pack.traceText : bytes.toString('utf8');
   let evidence = pack ? { index: pack.index, read: pack.read, where: 'the pack' } : null;
+  if (options.evidenceDir && pack) {
+    console.log(' ✗ a pack carries its own evidence: check it alone, or check its trace.json with --evidence');
+    return 2;
+  }
   if (options.evidenceDir) {
     // A folder with no index is a mistake to be told, not «no evidence».
     const index = existsSync(join(options.evidenceDir, 'index.json')) ? readIndex(options.evidenceDir) : null;
@@ -491,7 +495,8 @@ export async function runTrace(args) {
       if (item.file === 'ok' && item.step === 'matches') continue;
       const mark = item.file === 'ok' && item.step === 'hidden' ? '·' : '✗';
       const why =
-        item.file === 'missing' ? 'the file is not there'
+        item.step === 'other-trace' ? 'it was kept for another trace: not compared'
+        : item.file === 'missing' ? 'the file is not there'
         : item.file === 'changed' ? 'the file does not hash to its name: it was changed'
         : item.step === 'hidden' ? 'its step is hidden on this copy: not compared'
         : item.step === 'absent' ? 'the trace has no such step'
@@ -506,7 +511,7 @@ export async function runTrace(args) {
       console.log(` · without evidence       ${list}${report.uncovered.length > 6 ? `, and ${report.uncovered.length - 6} more` : ''}: the step states the hash, no file shows its bytes`);
     }
     if (!report.ok) {
-      console.log('\nVERIFICATION FAILED — a file of the evidence is not the one its step recorded.');
+      console.log(report.foreign ? '\nVERIFICATION FAILED — the evidence was kept for another trace.' : '\nVERIFICATION FAILED — a file of the evidence is not the one its step recorded.');
       return 1;
     }
     evidenceNote = report.matched ? ` ${report.matched} of its ${total} content hashes have their exact file (which bytes, not that a tool answered them).` : '';
