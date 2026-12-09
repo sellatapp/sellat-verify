@@ -699,6 +699,22 @@ test('a pack with a name a pack does not have fails before it is unpacked; a com
   writeFileSync(extraFile, withExtra);
   assert.equal((await run(extraFile, '--offline')).status, 1);
 
+  // A listed file whose entry is damaged (its CRC changed in both headers): a failed check, no crash.
+  const damaged = Buffer.from(readFileSync(writePack(scratch(), list)));
+  const target = Buffer.from(`evidence/files/${sha(PAGE)}`);
+  for (const [signature, crcAt] of [[[0x50, 0x4b, 0x03, 0x04], 14], [[0x50, 0x4b, 0x01, 0x02], 16]]) {
+    for (let at = damaged.indexOf(Buffer.from(signature)); at >= 0; at = damaged.indexOf(Buffer.from(signature), at + 4)) {
+      const nameAt = signature[2] === 3 ? at + 30 : at + 46;
+      if (damaged.subarray(nameAt, nameAt + target.length).equals(target)) damaged.writeUInt32LE((damaged.readUInt32LE(at + crcAt) ^ 1) >>> 0, at + crcAt);
+    }
+  }
+  const damagedFile = path.join(dir, 'damaged.zip');
+  writeFileSync(damagedFile, damaged);
+  const crashed = await run(damagedFile, '--offline');
+  assert.equal(crashed.status, 1, crashed.stdout + crashed.stderr);
+  assert.match(crashed.stdout, /damaged in the pack/);
+  assert.doesNotMatch(crashed.stdout + crashed.stderr, /at .*evidence\.mjs/);
+
   const started = Date.now();
   const slow = await run(manyFile, '--offline');
   assert.equal(slow.status, 1, slow.stdout);

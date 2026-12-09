@@ -289,7 +289,11 @@ the start of the file, a directory not right after them, or anything after
 the end record. Caps, checked on the declared size before anything is
 unpacked: `trace.json` and `receipts.jsonl` 32 MB, `evidence/index.json`
 8 MB, each evidence file 256 MB, 1 GB in all. Evidence files are unpacked one
-at a time, when checked.
+at a time, when checked; one that cannot be unpacked fails as `damaged`.
+
+Most re-zipped packs are refused (Info-ZIP `zip` by default, macOS
+«Compress», 7-Zip add extra fields): send the pack as it was made. Python's
+`zipfile` and `zip -X` keep a layout that is accepted.
 
 Evidence shows which exact bytes a hash is of. It does not show that a tool
 returned those bytes, nor that the agent's conclusions are right.

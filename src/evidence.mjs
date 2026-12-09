@@ -29,7 +29,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { deflateRawSync, inflateRawSync } from 'node:zlib';
@@ -147,7 +147,7 @@ export function readKept(dir, hash) {
  * done under it is the index alone: milliseconds.
  */
 const LOCK_WAIT_MS = 10000;
-const LOCK_STALE_MS = 5000;
+const LOCK_STALE_MS = 30000;
 const pause = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 const readLock = (lock) => {
   try {
@@ -172,6 +172,26 @@ function lockIsStale(lock, content) {
   }
 }
 
+/**
+ * Moves a stale lock aside under a name of its own: of two waiters, one
+ * rename wins. If what was moved is not the stale lock that was read (a
+ * fresh one took its place meanwhile), it is put back, never over another.
+ */
+function takeOver(lock, stale) {
+  const aside = `${lock}.${randomUUID()}.stale`;
+  try {
+    renameSync(lock, aside);
+  } catch {
+    return;
+  }
+  try {
+    if (readLock(aside) !== stale) linkSync(aside, lock);
+  } catch {
+    // Another lock is there already: the one moved aside was a stale one after all.
+  }
+  rmSync(aside, { force: true });
+}
+
 function withLock(dir, work) {
   const lock = join(dir, 'index.lock');
   const token = `${process.pid} ${randomUUID()}`;
@@ -183,8 +203,7 @@ function withLock(dir, work) {
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
       const content = readLock(lock);
-      // Taken over only if it is still the same stale lock that was read.
-      if (content !== null && lockIsStale(lock, content) && readLock(lock) === content) rmSync(lock, { force: true });
+      if (content !== null && lockIsStale(lock, content)) takeOver(lock, content);
       if (Date.now() > until) throw new Error(`${lock} is held by another step: nothing was added to the index`);
       pause(10 + Math.floor(Math.random() * 20));
     }
@@ -269,7 +288,7 @@ export function listEvidence(env = process.env) {
  * (`{ record }` or `{ withheld: { sequence_number } }`, as `readTraceFile`
  * gives them); `read(hash)` returns the kept bytes or null.
  *
- * Each item is `file`: 'ok' | 'missing' | 'changed', and `step`: 'matches'
+ * Each item is `file`: 'ok' | 'missing' | 'changed' | 'damaged', and `step`: 'matches'
  * (the step carries that hash in that field) | 'differs' | 'hidden' (the
  * step is withheld on this copy of the trace: it cannot be compared) |
  * 'absent' (no such step). `ok` is true when every file is intact and no
@@ -299,7 +318,14 @@ export function checkEvidence(index, entries, read) {
   const fileState = (hash) => {
     if (!hash) return 'missing';
     if (!files.has(hash)) {
-      const bytes = read(hash);
+      let bytes;
+      try {
+        bytes = read(hash);
+      } catch {
+        // A file that cannot be unpacked (a damaged pack entry) is a failed file, not a crash.
+        files.set(hash, 'damaged');
+        return 'damaged';
+      }
       files.set(hash, bytes === null || bytes === undefined ? 'missing' : sha256(bytes) === hash ? 'ok' : 'changed');
     }
     return files.get(hash);

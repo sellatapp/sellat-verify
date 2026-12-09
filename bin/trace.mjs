@@ -499,6 +499,7 @@ export async function runTrace(args) {
         item.step === 'other-trace' ? 'it was kept for another trace: not compared'
         : item.step === 'repeated' ? 'a second file for one step and field: not compared'
         : item.file === 'missing' ? 'the file is not there'
+        : item.file === 'damaged' ? 'the file is damaged in the pack: it cannot be unpacked'
         : item.file === 'changed' ? 'the file does not hash to its name: it was changed'
         : item.step === 'hidden' ? 'its step is hidden on this copy: not compared'
         : item.step === 'absent' ? 'the trace has no such step'
